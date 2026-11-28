@@ -139,6 +139,23 @@ float SliceDistance(float sliceIndex, float nearDist, float farDist, float slice
     return nearDist * pow(k, saturate(sliceIndex / max(slices, 1.0)));
 }
 
+// Interleaved gradient noise: cheap, well distributed, and different for every (x, y) pair.
+float IgnoreGradientNoise(float2 p)
+{
+    return frac(52.9829189 * frac(0.06711056 * p.x + 0.00583715 * p.y));
+}
+
+// Three decorrelated values in [0,1) per froxel and per frame. The frame phase is what makes
+// the jitter average out in the temporal accumulation instead of forming a static pattern.
+float3 FroxelJitter(uint3 cell, float frame)
+{
+    const float2 p = float2(cell.xy) + float2((float)cell.z * 37.0, (float)cell.z * 17.0);
+    return float3(
+        IgnoreGradientNoise(p + frame * 13.0),
+        IgnoreGradientNoise(p.yx * 1.7 + frame * 29.0),
+        IgnoreGradientNoise(p * 0.31 + frame * 7.0));
+}
+
 #define MAX_LIGHTS 8
 
 // Local lights add in-scattering along the cell's view ray. No shadowing: the volumetric pass
@@ -221,12 +238,21 @@ void main(uint3 DTid : SV_DispatchThreadID)
     const float slices = max(g_FroxelParams.x, 1.0);
     const float nearDist = max(g_FroxelParams.y, 1e-3);
     const float maxDist = g_FroxelParams.w;
+    // Jitter the evaluation point inside the cell: the grid's structure becomes per-frame
+    // noise that the temporal accumulation averages out - the cheap alternative to a finer
+    // grid.
+    const float3 jitter = FroxelJitter(DTid, g_Quality.z) - 0.5;   // [-0.5, 0.5]
+    const float jitterAmt = saturate(g_NoiseParams.w);
+    const float2 cellUV = 1.0 / float2(dim.xy);
+    // The cell's view direction: its 8x8 pixel tile, nudged inside the cell.
+    const float2 uv = (float2(DTid.xy * 8u) + 4.0) / float2(dim.xy * 8u) + jitter.xy * jitterAmt * cellUV;
     const float z0 = SliceDistance((float)DTid.z, nearDist, maxDist, slices);
     const float z1 = SliceDistance((float)DTid.z + 1.0, nearDist, maxDist, slices);
-    const float zMid = 0.5 * (z0 + z1);
+    // Uniform inside the slice: with the jitter this is a one-sample Monte Carlo estimate of
+    // the slice's average, which converges once the frames are accumulated.
+    const float zMid = z0 + (z1 - z0) * saturate(0.5 + jitter.z * jitterAmt);
 
-    // The cell's view direction: the centre of its 8x8 pixel tile.
-    const float2 uv = (float2(DTid.xy * 8u) + 4.0) / float2(dim.xy * 8u);
+
     float4 clip = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
     float4 worldH = mul(g_ViewProjInv, clip);
     const float3 camPos = g_CameraPos.xyz;
@@ -667,7 +693,7 @@ Result<void, CoreError> FroxelBackend::render(const VolumetricInput& input, cons
 	const UInt32 lightCount = std::min<UInt32>(input.lightCount, 8u);
 	cb.lightCount = Vec4((F32)lightCount, 0.0f, 0.0f, 0.0f);
 	cb.localShadow = Vec4(cfg.localLightShadows ? 1.0f : 0.0f, (F32)cfg.localShadowSteps, 0.0f, 0.0f);
-	cb.noiseParams = Vec4(cfg.noiseStrength, cfg.noiseScale, std::fmod(input.timeSec * cfg.noiseSpeed, 64.0f), 0.0f);
+	cb.noiseParams = Vec4(cfg.noiseStrength, cfg.noiseScale, std::fmod(input.timeSec * cfg.noiseSpeed, 64.0f), std::clamp(cfg.froxelJitter, 0.0f, 1.0f));
 	for (UInt32 i = 0; i < lightCount; ++i) {
 		cb.lights[i * 4 + 0] = input.lights.lights[i].CI;
 		cb.lights[i * 4 + 1] = input.lights.lights[i].DT;

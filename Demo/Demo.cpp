@@ -1175,6 +1175,9 @@ HALT
 					vc.froxelBlurRadius = (UInt32)(blurRadius + 0.5f);
 					changed = true;
 				}
+				// Jittered injection: trades static grid structure for per-frame noise the
+				// temporal accumulation averages away.
+				changed |= debugUI.sliderFloat("Fog Froxel Jitter", &vc.froxelJitter, 0.0f, 1.0f);
 			}
 			changed |= debugUI.sliderFloat("Fog Density", &vc.density, 0.0f, 0.2f);
 			changed |= debugUI.sliderFloat("Fog Height Scale", &vc.heightScale, 1.0f, 60.0f);
