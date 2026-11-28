@@ -63,7 +63,8 @@ $sources = @{
         @{ name = 'g_FroxelInjectBody';    profile = 'cs_6_5'; prefixes = @('g_FroxelCommon', 'g_DepthPrologueSingle'); as = 'g_FroxelInject_SP' },
         @{ name = 'g_FroxelInjectBody';    profile = 'cs_6_5'; prefixes = @('g_FroxelCommon', 'g_DepthPrologueMsaa'); as = 'g_FroxelInject_MSAA' },
         @{ name = 'g_FroxelIntegrateBody'; profile = 'cs_6_5'; prefixes = @('g_FroxelCommon', 'g_DepthPrologueSingle'); as = 'g_FroxelIntegrate_SP' },
-        @{ name = 'g_FroxelIntegrateBody'; profile = 'cs_6_5'; prefixes = @('g_FroxelCommon', 'g_DepthPrologueMsaa'); as = 'g_FroxelIntegrate_MSAA' }
+        @{ name = 'g_FroxelIntegrateBody'; profile = 'cs_6_5'; prefixes = @('g_FroxelCommon', 'g_DepthPrologueMsaa'); as = 'g_FroxelIntegrate_MSAA' },
+        @{ name = 'g_FroxelBlurBody';      profile = 'cs_6_5' }
     )
     'Source/Engine/Rendering/RenderSubsystem.cpp' = @(
         @{ name = 'g_VS';               profile = 'vs_6_5' },

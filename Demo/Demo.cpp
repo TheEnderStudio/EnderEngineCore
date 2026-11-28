@@ -1170,6 +1170,11 @@ HALT
 					vc.froxelSlices = (UInt32)(slices + 0.5f);
 					changed = true;
 				}
+				float blurRadius = (float)vc.froxelBlurRadius;
+				if (debugUI.sliderFloat("Fog Froxel Blur", &blurRadius, 0.0f, 4.0f)) {
+					vc.froxelBlurRadius = (UInt32)(blurRadius + 0.5f);
+					changed = true;
+				}
 			}
 			changed |= debugUI.sliderFloat("Fog Density", &vc.density, 0.0f, 0.2f);
 			changed |= debugUI.sliderFloat("Fog Height Scale", &vc.heightScale, 1.0f, 60.0f);

@@ -256,10 +256,55 @@ void main(uint3 DTid : SV_DispatchThreadID)
 }
 )";
 
+/// @brief One separable blur axis of the volume (three dispatches: X, Y, Z).
+static const char* g_FroxelBlurBody = R"(
+Texture3D<float4>             g_VolumeIn   : register(t3);
+RWTexture3D<float4>           g_VolumeOut  : register(u0);
+
+cbuffer BlurCB : register(b0) { float4 g_BlurDir; }; // xyz = axis step in froxels, w = radius
+
+[numthreads(8, 8, 1)]
+void main(uint3 DTid : SV_DispatchThreadID)
+{
+    uint3 dim;
+    g_VolumeOut.GetDimensions(dim.x, dim.y, dim.z);
+    if (DTid.x >= dim.x || DTid.y >= dim.y || DTid.z >= dim.z) return;
+
+    const int3 step = int3(g_BlurDir.xyz);
+    const int radius = (int)max(g_BlurDir.w, 0.0);
+    const float sigma = max((float)radius * 0.5, 1e-3);
+    float4 acc = g_VolumeIn.Load(int4(DTid, 0));
+    float wsum = 1.0;
+    for (int i = 1; i <= radius; ++i)
+    {
+        const float w = exp(-(float)(i * i) / (2.0 * sigma * sigma));
+        const int3 a = clamp(int3(DTid) + step * i, int3(0, 0, 0), int3(dim) - 1);
+        const int3 b = clamp(int3(DTid) - step * i, int3(0, 0, 0), int3(dim) - 1);
+        acc += (g_VolumeIn.Load(int4(a, 0)) + g_VolumeIn.Load(int4(b, 0))) * w;
+        wsum += 2.0 * w;
+    }
+    g_VolumeOut[DTid] = acc / wsum;
+}
+)";
+
 /// @brief Integration: one thread per pixel, walking its froxel column.
+///
+/// The volume is sampled *trilinearly* rather than with Load(): a Load snaps to the cell grid
+/// - 8x8 pixels in XY, one slice in depth - and that quantisation is exactly what makes the
+/// shafts' edges look "one cell at a time". Sampling by the pixel's own UV and by a continuous
+/// slice coordinate turns the grid back into a smooth field; two samples per slice double the
+/// effective depth resolution so slice boundaries stop showing as steps.
 static const char* g_FroxelIntegrateBody = R"(
 Texture3D<float4>             g_Volume     : register(t2);
+SamplerState                  g_VolumeSampler : register(s2);
 RWTexture2D<float4>           g_Out        : register(u0);
+
+// Inverse of SliceDistance(): a world distance -> continuous slice coordinate in [0, slices].
+float SliceCoordFromDistance(float d, float nearDist, float farDist, float slices)
+{
+    const float k = max(farDist / max(nearDist, 1e-3), 1.0001);
+    return saturate(log(max(d, nearDist) / nearDist) / log(k)) * slices;
+}
 
 [numthreads(8, 8, 1)]
 void main(uint2 DTid : SV_DispatchThreadID)
@@ -275,9 +320,6 @@ void main(uint2 DTid : SV_DispatchThreadID)
     const float2 uv = (float2(DTid) + 0.5) / float2(dim);
     const int2 dp = min(int2(uv * float2(depthDim)), int2(depthDim) - 1);
     const float depth = LoadSceneDepth(dp);
-
-    // Which froxel column this pixel falls into (the inject pass built one cell per 8x8 tile).
-    const int2 tile = min(int2(DTid / 8u), int2(vdim.xy) - 1);
 
     // Clip the integration to the scene depth: everything behind it is invisible.
     const float farDist = g_FroxelParams.w;
@@ -300,11 +342,25 @@ void main(uint2 DTid : SV_DispatchThreadID)
         const float z0 = SliceDistance((float)z, nearDist, farDist, slices);
         if (z0 >= maxDist) break;
         const float z1 = SliceDistance((float)z + 1.0, nearDist, farDist, slices);
-        const float len = max(min(z1, maxDist) - z0, 0.0);
-        const float4 cell = g_Volume.Load(int4(tile, (int)z, 0));
-        const float stepT = exp(-cell.a * len);
-        scattering += transmittance * cell.rgb * len;
-        transmittance *= stepT;
+        const float mid = 0.5 * (z0 + z1);
+
+        // Two half-slice samples: the medium is evaluated where the trilinear filter is
+        // accurate (between cell centres), and splitting the slice in half keeps the
+        // transmittance continuous across a slice boundary.
+        [unroll]
+        for (int half = 0; half < 2; ++half)
+        {
+            const float d0 = (half == 0) ? z0 : mid;
+            const float d1 = (half == 0) ? mid : z1;
+            const float len = max(min(d1, maxDist) - d0, 0.0);
+            if (len <= 0.0) continue;
+            const float sampleAt = 0.5 * (d0 + d1);
+            const float coord = SliceCoordFromDistance(sampleAt, nearDist, farDist, slices) / slices;
+            const float4 cell = g_Volume.SampleLevel(g_VolumeSampler, float3(uv, coord), 0);
+            const float stepT = exp(-cell.a * len);
+            scattering += transmittance * cell.rgb * len;
+            transmittance *= stepT;
+        }
         if (transmittance < 0.002) break;
     }
 
@@ -351,10 +407,19 @@ private:
 	D::RefCntAutoPtr<D::IShader> m_injectShader[2], m_integrateShader[2];
 	D::RefCntAutoPtr<D::IBuffer> m_volCB;
 	D::RefCntAutoPtr<D::ISampler> m_cmpSampler;
+	/// Trilinear clamp sampler: the integrate pass reads the volume as a smooth field.
+	D::RefCntAutoPtr<D::ISampler> m_volumeSampler;
 	/// Wrapping sampler for the noise volume.
 	D::RefCntAutoPtr<D::ISampler> m_noiseSampler;
-	D::RefCntAutoPtr<D::ITexture> m_volumeTex;
-	D::RefCntAutoPtr<D::ITextureView> m_volumeSRV, m_volumeUAV;
+	/// Ping-pong volume pair: the inject pass writes [0], the three blur axes alternate, and
+	/// the integrate pass reads whichever holds the final result.
+	D::RefCntAutoPtr<D::ITexture> m_volumeTex[2];
+	D::RefCntAutoPtr<D::ITextureView> m_volumeSRV[2], m_volumeUAV[2];
+	/// Separable blur pass (direction comes from its CB, so one PSO serves all three axes).
+	D::RefCntAutoPtr<D::IPipelineState> m_blurPso;
+	D::RefCntAutoPtr<D::IShaderResourceBinding> m_blurSrb;
+	D::RefCntAutoPtr<D::IShader> m_blurShader;
+	D::RefCntAutoPtr<D::IBuffer> m_blurCB;
 	UInt32 m_volumeX = 0, m_volumeY = 0, m_volumeZ = 0;
 	D::RefCntAutoPtr<D::ITexture> m_outTex;
 	D::RefCntAutoPtr<D::ITextureView> m_outSRV, m_outUAV;
@@ -390,6 +455,13 @@ bool FroxelBackend::createPipelines() {
 	nsd.MipFilter = D::FILTER_TYPE_LINEAR;
 	nsd.AddressU = nsd.AddressV = nsd.AddressW = D::TEXTURE_ADDRESS_WRAP;
 	dev->CreateSampler(nsd, &m_noiseSampler);
+
+	D::SamplerDesc vsd;
+	vsd.MinFilter = D::FILTER_TYPE_LINEAR;
+	vsd.MagFilter = D::FILTER_TYPE_LINEAR;
+	vsd.MipFilter = D::FILTER_TYPE_LINEAR;
+	vsd.AddressU = vsd.AddressV = vsd.AddressW = D::TEXTURE_ADDRESS_CLAMP;
+	dev->CreateSampler(vsd, &m_volumeSampler);
 
 	const char* const prologues[2] = { g_DepthPrologueSingle, g_DepthPrologueMsaa };
 	for (int variant = 0; variant < 2; ++variant) {
@@ -444,6 +516,42 @@ bool FroxelBackend::createPipelines() {
 			if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "VolCB")) v->Set(m_volCB);
 			if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_ShadowSampler")) v->Set(m_cmpSampler);
 			if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_NoiseSampler")) v->Set(m_noiseSampler);
+			if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_VolumeSampler")) v->Set(m_volumeSampler);
+		}
+	}
+
+	// Separable blur: one PSO, its direction supplied per dispatch through the CB.
+	{
+		D::ShaderCreateInfo ci;
+		ci.Desc.Name = "VolumetricFroxelBlur";
+		ci.Desc.ShaderType = D::SHADER_TYPE_COMPUTE;
+		ci.EntryPoint = "main";
+		ci.SourceLanguage = D::SHADER_SOURCE_LANGUAGE_HLSL;
+		ci.Source = g_FroxelBlurBody;
+		ci.SourceLength = static_cast<D::Uint32>(strlen(g_FroxelBlurBody));
+		dev->CreateShader(ci, &m_blurShader);
+		if (!m_blurShader || m_blurShader->GetStatus() != D::SHADER_STATUS_READY) {
+			EError("Volumetric: froxel blur shader failed");
+			return false;
+		}
+		D::ComputePipelineStateCreateInfo pci;
+		pci.PSODesc.Name = "VolumetricFroxelBlurPSO";
+		pci.PSODesc.PipelineType = D::PIPELINE_TYPE_COMPUTE;
+		pci.PSODesc.ResourceLayout.DefaultVariableType = D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE;
+		pci.pCS = m_blurShader;
+		dev->CreateComputePipelineState(pci, &m_blurPso);
+		if (!m_blurPso) { EError("Volumetric: froxel blur PSO failed"); return false; }
+		m_blurPso->CreateShaderResourceBinding(&m_blurSrb, true);
+
+		D::BufferDesc bd;
+		bd.Name = "VolFroxelBlurCB";
+		bd.Size = 16;
+		bd.BindFlags = D::BIND_UNIFORM_BUFFER;
+		bd.Usage = D::USAGE_DYNAMIC;
+		bd.CPUAccessFlags = D::CPU_ACCESS_WRITE;
+		dev->CreateBuffer(bd, nullptr, &m_blurCB);
+		if (m_blurSrb) {
+			if (auto* v = m_blurSrb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "BlurCB")) v->Set(m_blurCB);
 		}
 	}
 
@@ -460,7 +568,7 @@ bool FroxelBackend::ensureTargets(const VolumetricInput& input, const Volumetric
 	const UInt32 vx = (input.width + kTileSize - 1) / kTileSize;
 	const UInt32 vy = (input.height + kTileSize - 1) / kTileSize;
 
-	if (!m_volumeTex || m_volumeX != vx || m_volumeY != vy || m_volumeZ != slices) {
+	if (!m_volumeTex[0] || m_volumeX != vx || m_volumeY != vy || m_volumeZ != slices) {
 		D::TextureDesc td;
 		td.Name = "VolumetricFroxels";
 		td.Type = D::RESOURCE_DIM_TEX_3D;
@@ -470,11 +578,13 @@ bool FroxelBackend::ensureTargets(const VolumetricInput& input, const Volumetric
 		td.Format = D::TEX_FORMAT_RGBA16_FLOAT;
 		td.BindFlags = D::BIND_SHADER_RESOURCE | D::BIND_UNORDERED_ACCESS;
 		td.Usage = D::USAGE_DEFAULT;
-		m_volumeTex.Release(); m_volumeSRV.Release(); m_volumeUAV.Release();
-		dev->CreateTexture(td, nullptr, &m_volumeTex);
-		if (!m_volumeTex) return false;
-		m_volumeSRV = m_volumeTex->GetDefaultView(D::TEXTURE_VIEW_SHADER_RESOURCE);
-		m_volumeUAV = m_volumeTex->GetDefaultView(D::TEXTURE_VIEW_UNORDERED_ACCESS);
+		for (int i = 0; i < 2; ++i) {
+			m_volumeTex[i].Release(); m_volumeSRV[i].Release(); m_volumeUAV[i].Release();
+			dev->CreateTexture(td, nullptr, &m_volumeTex[i]);
+			if (!m_volumeTex[i]) return false;
+			m_volumeSRV[i] = m_volumeTex[i]->GetDefaultView(D::TEXTURE_VIEW_SHADER_RESOURCE);
+			m_volumeUAV[i] = m_volumeTex[i]->GetDefaultView(D::TEXTURE_VIEW_UNORDERED_ACCESS);
+		}
 		m_volumeX = vx; m_volumeY = vy; m_volumeZ = slices;
 	}
 	if (!m_outTex || m_outW != input.width || m_outH != input.height) {
@@ -493,7 +603,7 @@ bool FroxelBackend::ensureTargets(const VolumetricInput& input, const Volumetric
 		m_outUAV = m_outTex->GetDefaultView(D::TEXTURE_VIEW_UNORDERED_ACCESS);
 		m_outW = input.width; m_outH = input.height;
 	}
-	return m_volumeUAV && m_volumeSRV && m_outUAV && m_outSRV;
+	return m_volumeUAV[0] && m_volumeSRV[0] && m_volumeUAV[1] && m_volumeSRV[1] && m_outUAV && m_outSRV;
 }
 
 bool FroxelBackend::initialize(RenderSubsystem* renderer) {
@@ -507,8 +617,9 @@ void FroxelBackend::shutdown() {
 		m_injectSrb[i].Release(); m_injectPso[i].Release(); m_injectShader[i].Release();
 		m_integrateSrb[i].Release(); m_integratePso[i].Release(); m_integrateShader[i].Release();
 	}
-	m_volCB.Release(); m_cmpSampler.Release(); m_noiseSampler.Release(); m_query.Release();
-	m_volumeTex.Release(); m_volumeSRV.Release(); m_volumeUAV.Release();
+	m_volCB.Release(); m_cmpSampler.Release(); m_noiseSampler.Release(); m_volumeSampler.Release(); m_query.Release();
+	for (int i = 0; i < 2; ++i) { m_volumeTex[i].Release(); m_volumeSRV[i].Release(); m_volumeUAV[i].Release(); }
+	m_blurSrb.Release(); m_blurPso.Release(); m_blurShader.Release(); m_blurCB.Release();
 	m_outTex.Release(); m_outSRV.Release(); m_outUAV.Release();
 	m_volumeX = m_volumeY = m_volumeZ = m_outW = m_outH = 0;
 	m_queryEnded = false;
@@ -571,7 +682,7 @@ Result<void, CoreError> FroxelBackend::render(const VolumetricInput& input, cons
 	// ---- pass 1: inject the medium into the volume ----
 	if (auto* v = m_injectSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_ShadowMap")) v->Set(static_cast<D::ITextureView*>(input.shadowSRV), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 	if (auto* v = m_injectSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_Noise")) { if (input.noiseSRV) v->Set(static_cast<D::ITextureView*>(input.noiseSRV), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE); }
-	if (auto* v = m_injectSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_Volume")) v->Set(m_volumeUAV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+	if (auto* v = m_injectSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_Volume")) v->Set(m_volumeUAV[0], D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 	if (auto* v = m_injectSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_Depth")) v->Set(static_cast<D::ITextureView*>(input.depthSRV), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 	context->SetPipelineState(m_injectPso[variant]);
 	context->CommitShaderResources(m_injectSrb[variant], D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
@@ -581,11 +692,35 @@ Result<void, CoreError> FroxelBackend::render(const VolumetricInput& input, cons
 	inject.ThreadGroupCountZ = m_volumeZ;
 	if (m_query) context->BeginQuery(m_query);
 	context->DispatchCompute(inject);
+
+	// ---- pass 1.5: separable 3D blur of the volume (X, Y, Z), ping-ponging the pair ----
+	// Smooths the grid's quantisation, so a low slice count stops banding across the shafts.
+	UInt32 srcIndex = 0;
+	if (cfg.froxelBlurRadius > 0 && m_blurPso && m_blurSrb) {
+		const F32 axes[3][3] = { { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } };
+		for (int axis = 0; axis < 3; ++axis) {
+			const F32 dir[4] = { axes[axis][0], axes[axis][1], axes[axis][2], (F32)cfg.froxelBlurRadius };
+			void* bm = nullptr;
+			context->MapBuffer(m_blurCB, D::MAP_WRITE, D::MAP_FLAG_DISCARD, bm);
+			if (bm) { memcpy(bm, dir, sizeof(dir)); context->UnmapBuffer(m_blurCB, D::MAP_WRITE); }
+			const UInt32 dstIndex = srcIndex ^ 1u;
+			if (auto* v = m_blurSrb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_VolumeIn")) v->Set(m_volumeSRV[srcIndex], D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+			if (auto* v = m_blurSrb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_VolumeOut")) v->Set(m_volumeUAV[dstIndex], D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+			context->SetPipelineState(m_blurPso);
+			context->CommitShaderResources(m_blurSrb, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+			D::DispatchComputeAttribs blur;
+			blur.ThreadGroupCountX = (m_volumeX + 7) / 8;
+			blur.ThreadGroupCountY = (m_volumeY + 7) / 8;
+			blur.ThreadGroupCountZ = m_volumeZ;
+			context->DispatchCompute(blur);
+			srcIndex = dstIndex;
+		}
+	}
 	if (m_query) { context->EndQuery(m_query); m_queryEnded = true; }
 
 	// ---- pass 2: integrate each pixel's column ----
 	if (auto* v = m_integrateSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_Depth")) v->Set(static_cast<D::ITextureView*>(input.depthSRV), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
-	if (auto* v = m_integrateSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_Volume")) v->Set(m_volumeSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+	if (auto* v = m_integrateSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_Volume")) v->Set(m_volumeSRV[srcIndex], D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 	if (auto* v = m_integrateSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_Out")) v->Set(m_outUAV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 	context->SetPipelineState(m_integratePso[variant]);
 	context->CommitShaderResources(m_integrateSrb[variant], D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);

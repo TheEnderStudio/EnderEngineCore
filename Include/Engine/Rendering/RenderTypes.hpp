@@ -268,6 +268,9 @@ struct VolumetricConfig {
 	/// Depth slices of the froxel volume. The injection pass costs
 	/// width * height * froxelSlices / 64 threads, the integration one thread per pixel.
 	UInt32 froxelSlices = 64;
+	/// Separable 3D blur radius (in froxels) applied to the volume after injection: 0 skips
+	/// it, 1-3 smooths the grid's quantisation so low slice counts stop banding.
+	UInt32 froxelBlurRadius = 1;
 
 	// ---- local light shadows -------------------------------------------------------
 	/**
