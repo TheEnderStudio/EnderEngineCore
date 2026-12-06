@@ -255,6 +255,10 @@ Texture2DArray<float> g_ShadowMapDepth : register(t6);
 // occlusion in its own texture, but many exporters pack it into the metallic-roughness
 // texture's R channel (the ORM convention), which g_MetallicRough.z selects per draw.
 Texture2D    t_AO         : register(t7);
+// Spot light shadow maps, one depth slice per light. LightData::CA.z carries the slice index
+// (-1 = the light has no map), and g_LocalShadowVP projects into it.
+Texture2DArray g_LocalShadowMap : register(t8);
+SamplerComparisonState g_LocalShadowMap_sampler : register(s8);
 
 
 cbuffer Frame : register(b0)
@@ -272,6 +276,7 @@ cbuffer Frame : register(b0)
     float4   g_ShadowParams;    // x = PCF radius, y = cascade blend, z/w = depth bias base/slope
     float4   g_ContactParams;   // x = normal offset, y = contact length, z = strength, w = fade distance
     float4   g_LightParams;     // x = diffuse wrap (0 = Lambert, 1 = half-Lambert), y = shadow debug view
+float4x4 g_LocalShadowVP[4]; // world -> that spot light's shadow UV/depth
 };
 
 // Diffuse irradiance of the analytic sky (the same closed form the mesh shader and
@@ -559,6 +564,20 @@ float SampleShadow(float3 wp, float3 N, float3 Ldir)
     return shadow * ContactShadow(spos, N, Ldir, c, texelWorld, camZ);
 }
 
+// Spot light occlusion: project the shaded point into the light's slice and compare. The
+// volumetric fog uses the same map and the same matrix, so the light's halo and the lit
+// surface stop at the same silhouettes.
+float LocalLightShadow(float3 wp, float sliceIndex)
+{
+    if (sliceIndex < 0.0) return 1.0;
+    const uint slice = (uint)sliceIndex;
+    if (slice >= 4u) return 1.0;
+    float4 sc = mul(g_LocalShadowVP[slice], float4(wp, 1.0));
+    sc.xyz /= max(sc.w, 1e-6);
+    if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z < 0.0 || sc.z > 1.0) return 1.0;
+    return g_LocalShadowMap.SampleCmpLevelZero(g_LocalShadowMap_sampler, float3(sc.xy, (float)slice), sc.z - 0.002).r;
+}
+
 float3 DoLight(float3 wp, float3 N, float3 V, float3 bc, float m, float r, float ao)
 {
     // Diffuse term of one light: real NdotL by default, the wrapped form as the wrap
@@ -612,6 +631,7 @@ float3 DoLight(float3 wp, float3 N, float3 V, float3 bc, float m, float r, float
         float3 spec = DirectSpecular(N, V, Ldir, F0, r) * saturate(dot(N, Ldir));
         float shadow = 1.0;
         if (lt < 0.5) shadow = SampleShadow(wp, N, Ldir);
+        else if (lt > 1.5) shadow = LocalLightShadow(wp, L.CA.z); // spot: its own shadow slice
         col += (diff * NdotL + spec) * lc * intensity * att * shadow;
     }
     return col;
@@ -741,6 +761,10 @@ SamplerState g_SkyEnv_sampler : register(s5);
 Texture2DArray<float> g_ShadowMapDepth : register(t6);
 // Material occlusion; see the note on the forward shader's t_AO.
 Texture2D    t_AO         : register(t7);
+// Spot light shadow maps, one depth slice per light. LightData::CA.z carries the slice index
+// (-1 = the light has no map), and g_LocalShadowVP projects into it.
+Texture2DArray g_LocalShadowMap : register(t8);
+SamplerComparisonState g_LocalShadowMap_sampler : register(s8);
 
 cbuffer Frame : register(b0)
 {
@@ -1162,7 +1186,12 @@ struct RenderSubsystem::RenderBackend {
 			v->Set(srv, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 		if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_ShadowMapDepth"))
 			v->Set(srv, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
-	}
+	// Spot light shadows share this call: different texture, same kind of resource, and a
+	// light without a slice never samples it. Without the array (shadows off) the caller's
+	// dummy keeps the binding satisfied.
+	if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_LocalShadowMap"))
+		v->Set(localShadowSRV ? localShadowSRV : srv, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+}
 
 	/// @brief Fill the frame constants the shaders derive lighting from.
 	///
@@ -1177,6 +1206,9 @@ struct RenderSubsystem::RenderBackend {
 		fc.shadowParams = shadowParams;
 		fc.contactParams = contactParams;
 		fc.lightParams = Vec4(diffuseWrap, (F32)shadowDebug, 0.0f, 0.0f);
+	// Spot light shadow matrices: the shading path uses the same ones the volumetric pass
+	// samples with, so a light's lit surface and its fog halo stop at the same silhouettes.
+	for (int i = 0; i < 4; ++i) fc.localShadowVP[i] = localShadowVP[i];
 	}
 
 	/// @brief View-projection that maps a direction onto cube face @p face.
@@ -1219,6 +1251,8 @@ struct RenderSubsystem::RenderBackend {
 	LightConstants lcBuf;
 	/// Local light shadow matrices, uploaded with the frame constants.
 	Mat4 localShadowVP[4] = { Mat4(1.0f), Mat4(1.0f), Mat4(1.0f), Mat4(1.0f) };
+	/// The spot light shadow array, bound to the material SRB by bindShadow().
+	D::ITextureView* localShadowSRV = nullptr;
 	Vector<LightHandle> activeLights;
 
 	D::RefCntAutoPtr<D::IBuffer> frameCB, lightCB, instanceCB, bboardVB, bboardIB;
@@ -1512,6 +1546,7 @@ struct RenderSubsystem::RenderBackend {
 					{D::SHADER_TYPE_VERTEX | D::SHADER_TYPE_PIXEL, "Object", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 					{D::SHADER_TYPE_PIXEL, "g_ShadowMap", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 					{D::SHADER_TYPE_PIXEL, "g_ShadowMapDepth", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+					{D::SHADER_TYPE_PIXEL, "g_LocalShadowMap", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 					// Pinned to the pixel stage so it matches its immutable sampler (see
 					// the same note in mkPSO).
 					{D::SHADER_TYPE_PIXEL, "g_SkyEnv", D::SHADER_RESOURCE_VARIABLE_TYPE_STATIC},
@@ -1523,6 +1558,7 @@ struct RenderSubsystem::RenderBackend {
 				D::ImmutableSamplerDesc ImtblSamps[] = {
 					{D::SHADER_TYPE_PIXEL, "t_BC", D::SamplerDesc{}},
 					{D::SHADER_TYPE_PIXEL, "g_ShadowMap", cmpSamp},
+	{D::SHADER_TYPE_PIXEL, "g_LocalShadowMap", cmpSamp},
 					{D::SHADER_TYPE_PIXEL, "g_SkyEnv", D::SamplerDesc{}},
 				};
 				ci.PSODesc.ResourceLayout.ImmutableSamplers = ImtblSamps; ci.PSODesc.ResourceLayout.NumImmutableSamplers = EE_ARRAY_SIZE(ImtblSamps);
@@ -1926,6 +1962,7 @@ struct RenderSubsystem::RenderBackend {
 			// The same shadow map, readable as a depth texture for the contact shadow
 			// march (no immutable sampler: it is read with Load).
 			{D::SHADER_TYPE_PIXEL, "g_ShadowMapDepth", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+			{D::SHADER_TYPE_PIXEL, "g_LocalShadowMap", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 			// Explicit, and deliberately not left to DefaultVariableMergeStages: an
 			// automatically detected resource is merged across the default stages
 			// (VERTEX|PIXEL here), and Diligent then rejects the PIXEL-only immutable
@@ -1945,6 +1982,7 @@ struct RenderSubsystem::RenderBackend {
 		D::ImmutableSamplerDesc ImtblSamps[] = {
 			{D::SHADER_TYPE_PIXEL, "t_BC", D::SamplerDesc{}},
 			{D::SHADER_TYPE_PIXEL, "g_ShadowMap", cmpSamp},
+	{D::SHADER_TYPE_PIXEL, "g_LocalShadowMap", cmpSamp},
 			{D::SHADER_TYPE_PIXEL, "g_SkyEnv", D::SamplerDesc{}},
 		};
 		ci.PSODesc.ResourceLayout.ImmutableSamplers = ImtblSamps;
@@ -2211,6 +2249,7 @@ static Vec4 objectMetallicRough(const MaterialDesc& d, bool useOrmAsAo, F32 aoOv
 		ctx->SetPipelineState(pd->pso);
 		{
 			FrameConstants fc{}; fc.viewProj = cam.proj * cam.view; fc.cameraPos = Vec4(camPos, 1.0f); fc.ambient = ambient; applyEnvironment(fc); fc.lightCount = (UInt32)activeLights.size(); for(int i=0;i<4;i++) fc.shadowMapUVDepth[i]=shadowMapUVDepth[i]; fc.cascadeSplits = cascadeSplits;
+			for (int li = 0; li < 4; ++li) fc.localShadowVP[li] = localShadowVP[li];
 			void* m2 = nullptr; ctx->MapBuffer(frameCB, D::MAP_WRITE, D::MAP_FLAG_DISCARD, m2); if (m2) { memcpy(m2, &fc, sizeof(fc)); ctx->UnmapBuffer(frameCB, D::MAP_WRITE); }
 			D::IShaderResourceVariable* fv = pd->srb->GetVariableByName(D::SHADER_TYPE_VERTEX, "Frame");
 			if (fv) fv->Set(frameCB, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
@@ -2332,6 +2371,7 @@ static Vec4 objectMetallicRough(const MaterialDesc& d, bool useOrmAsAo, F32 aoOv
 			ctx->SetRenderTargets(0, &nr, dsv, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 			Mat4 vpMat = sh.getCascadeTransform(c);
 			FrameConstants fc{}; fc.viewProj = vpMat; fc.cameraPos = Vec4(0,0,0,1); fc.ambient = Vec4(0); fc.lightCount = 0; for(int i=0;i<4;i++) fc.shadowMapUVDepth[i]=shadowMapUVDepth[i]; fc.cascadeSplits = cascadeSplits;
+			for (int li = 0; li < 4; ++li) fc.localShadowVP[li] = localShadowVP[li];
 			void* m = nullptr; ctx->MapBuffer(frameCB, D::MAP_WRITE, D::MAP_FLAG_DISCARD, m);
 			if (m) { memcpy(m, &fc, sizeof(fc)); ctx->UnmapBuffer(frameCB, D::MAP_WRITE); }
 
@@ -2359,6 +2399,7 @@ static Vec4 objectMetallicRough(const MaterialDesc& d, bool useOrmAsAo, F32 aoOv
 		ctx->SetPipelineState(pd->pso);
 		{
 			FrameConstants fc{}; fc.viewProj = cam.proj * cam.view; fc.cameraPos = Vec4(cam.desc.pos, 1.0f); fc.ambient = ambient; applyEnvironment(fc); fc.lightCount = 0; for(int i=0;i<4;i++) fc.shadowMapUVDepth[i]=shadowMapUVDepth[i]; fc.cascadeSplits = cascadeSplits;
+			for (int li = 0; li < 4; ++li) fc.localShadowVP[li] = localShadowVP[li];
 			void* m = nullptr; ctx->MapBuffer(frameCB, D::MAP_WRITE, D::MAP_FLAG_DISCARD, m); if (m) { memcpy(m, &fc, sizeof(fc)); ctx->UnmapBuffer(frameCB, D::MAP_WRITE); }
 		}
 		{
@@ -2438,6 +2479,7 @@ static Vec4 objectMetallicRough(const MaterialDesc& d, bool useOrmAsAo, F32 aoOv
 			// The sky vertex shader strips translation and forces z = w, so the face
 			// matrix is all the frame constants have to carry.
 			FrameConstants fc{};
+			for (int li = 0; li < 4; ++li) fc.localShadowVP[li] = localShadowVP[li];
 			fc.viewProj = envFaceMatrix(f, envFlipU, envFlipV, envMirrorY);
 			fc.cameraPos = Vec4(0.0f, 0.0f, 0.0f, 1.0f);
 			fc.ambient = ambient;
@@ -2739,6 +2781,7 @@ static Vec4 objectMetallicRough(const MaterialDesc& d, bool useOrmAsAo, F32 aoOv
 			ctx->SetRenderTargets(0, &nr, dsv, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 			Mat4 vpMat = sh.getCascadeTransform(c);
 			FrameConstants fc{}; fc.viewProj = vpMat * wm; fc.cameraPos = Vec4(0,0,0,1); fc.ambient = Vec4(0); fc.lightCount = 0; for(int i=0;i<4;i++) fc.shadowMapUVDepth[i]=shadowMapUVDepth[i]; fc.cascadeSplits = cascadeSplits;
+			for (int li = 0; li < 4; ++li) fc.localShadowVP[li] = localShadowVP[li];
 			void* m = nullptr; ctx->MapBuffer(frameCB, D::MAP_WRITE, D::MAP_FLAG_DISCARD, m);
 			if (m) { memcpy(m, &fc, sizeof(fc)); ctx->UnmapBuffer(frameCB, D::MAP_WRITE); }
 			for (auto& s : md->sub) { D::DrawIndexedAttribs da; da.IndexType = D::VT_UINT32; da.NumIndices = s.indexCount; da.FirstIndexLocation = s.indexOffset; da.BaseVertex = (D::Uint32)s.vertexOffset; da.Flags = D::DRAW_FLAG_VERIFY_ALL; ctx->DrawIndexed(da); }
@@ -3077,6 +3120,10 @@ UInt32 RenderSubsystem::assignLocalShadowSlices(UInt32 maxSlices) {
 		++slice;
 	}
 	return slice;
+}
+
+void RenderSubsystem::setLocalShadowSRV(void* srv) {
+	m_backend->localShadowSRV = static_cast<D::ITextureView*>(srv);
 }
 
 void RenderSubsystem::setLocalShadowViewProj(UInt32 slice, const Mat4& worldToUV) {

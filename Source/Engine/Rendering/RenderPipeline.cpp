@@ -196,6 +196,9 @@ RenderPipeline::RenderPipeline(Jobs::JobExecutor& executor, const RenderPipeline
 		// index is written into the light data, so the volumetric pass and the shading agree
 		// on which map belongs to which light.
 		const UInt32 localSlices = renderer.assignLocalShadowSlices(shadow.localShadowSlices());
+		// The material shaders bind this array through bindShadow(); nullptr when the pass is
+		// unavailable, which makes them fall back to the cascade dummy.
+		renderer.setLocalShadowSRV(localSlices > 0 ? shadow.getLocalSRV() : nullptr);
 		if (localSlices > 0) {
 			LightConstants lights;
 			UInt32 lightCount = 0;

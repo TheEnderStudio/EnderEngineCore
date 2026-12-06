@@ -145,6 +145,8 @@ public:
 	EE_NODISCARD Mat4 localShadowViewProj(UInt32 slice) const;
 	/// @brief The world -> shadow UV/depth matrix the shaders sample with (NDC remap folded in).
 	void setLocalShadowViewProj(UInt32 slice, const Mat4& worldToUV);
+	/// @brief The spot light shadow array the material shaders sample (nullptr when none).
+	void setLocalShadowSRV(void* srv);
 	/**
 	 * @brief Renders one mesh into a local light's shadow slice.
 	 *
