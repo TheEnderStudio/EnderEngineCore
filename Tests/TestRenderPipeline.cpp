@@ -1,4 +1,5 @@
 #include <Engine/Rendering/RenderPipeline.hpp>
+#include <Engine/Rendering/LightShadowMath.hpp>
 #include <Engine/Jobs/JobSubsystem.hpp>
 
 #include <gtest/gtest.h>
@@ -359,4 +360,51 @@ TEST(RenderPipelineTest, RenderIsANoOpWhenDisabled) {
 	ASSERT_TRUE(pipeline.render(frame).isOk());
 	EXPECT_EQ(pipeline.lastRunStats().tasksRun, 0u);
 	EXPECT_EQ(pipeline.lastRunStats().tasksSkipped, 0u) << "a disabled pipeline does not even evaluate passes";
+}
+// The spot light shadow matrix has one job that is easy to get wrong silently: the light's own
+// position must land in the middle of its shadow map (uv = 0.5, 0.5) at depth ~0, and a point
+// along the cone axis must stay on the centre line with a growing depth. A matrix built in the
+// wrong vector convention instead maps everything to (0, 0, 1), which reads as "fully lit".
+TEST(RenderPipelineTest, SpotShadowMatrixMapsTheLightToTheMapCentre) {
+	const Vec3 pos(25.0f, -16.0f, 23.4f);
+	const Vec3 axis = glm::normalize(Vec3(-0.24f, 0.94f, 0.24f));
+	const F32 farPlane = 20.0f;
+	const F32 fov = glm::radians(50.0f);
+
+	const Mat4 vp = makeSpotShadowViewProj(pos, axis, farPlane, fov);
+	const Mat4 sampleVP = makeShadowBiasMatrix() * vp;
+
+	auto project = [&](const Vec3& p) {
+		const Vec4 c = sampleVP * Vec4(p, 1.0f);
+		return Vec2(c.x / c.w, c.y / c.w);
+	};
+	auto depthOf = [&](const Vec3& p) {
+		const Vec4 c = sampleVP * Vec4(p, 1.0f);
+		return c.z / c.w;
+	};
+
+	// Just in front of the light: centre of the map, depth near 0. (The light's own position
+	// is degenerate - it sits on the near plane, so its clip w is 0 - which is why the shaders
+	// never compare a sample against the light itself.)
+	const Vec3 near0 = pos + axis * 0.5f;
+	const Vec2 atNear = project(near0);
+	EXPECT_NEAR(atNear.x, 0.5f, 0.01f);
+	EXPECT_NEAR(atNear.y, 0.5f, 0.01f);
+	EXPECT_GT(depthOf(near0), 0.0f);
+	EXPECT_LT(depthOf(near0), 0.4f);
+
+	// Half way along the axis stays centred, and the depth grows monotonically towards 1
+	// (perspective depth is hyperbolic, so it is already close to 1 at half the range).
+	const Vec3 mid = pos + axis * (farPlane * 0.5f);
+	const Vec2 atMid = project(mid);
+	EXPECT_NEAR(atMid.x, 0.5f, 0.01f);
+	EXPECT_NEAR(atMid.y, 0.5f, 0.01f);
+	EXPECT_GT(depthOf(mid), 0.9f);
+	EXPECT_LE(depthOf(mid), 1.0f);
+	EXPECT_GT(depthOf(mid), depthOf(near0));
+
+	// A point off the cone's edge is outside the map, which is what the shaders test for.
+	const Vec3 sideways = pos + axis * 10.0f + glm::normalize(Vec3(1.0f, 0.0f, 1.0f)) * 10.0f;
+	const Vec2 offCone = project(sideways);
+	EXPECT_TRUE(offCone.x < 0.0f || offCone.x > 1.0f || offCone.y < 0.0f || offCone.y > 1.0f);
 }

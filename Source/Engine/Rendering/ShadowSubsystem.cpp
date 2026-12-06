@@ -114,7 +114,9 @@ Result<void, CoreError> ShadowSubsystem::onInitialize() {
 		td.Width = kLocalShadowRes;
 		td.Height = kLocalShadowRes;
 		td.ArraySize = kLocalShadowSlices;
-		td.Format = D::TEX_FORMAT_D32_FLOAT;
+		// Must match the shadow PSO's DSV format (D16_UNORM): a mismatch makes the draw into
+		// the slice fail, leaving the map at its clear value - "everything lit".
+		td.Format = D::TEX_FORMAT_D16_UNORM;
 		td.BindFlags = D::BIND_DEPTH_STENCIL | D::BIND_SHADER_RESOURCE;
 		td.Usage = D::USAGE_DEFAULT;
 		device->CreateTexture(td, nullptr, &p.localTex);
@@ -129,7 +131,7 @@ Result<void, CoreError> ShadowSubsystem::onInitialize() {
 				D::TextureViewDesc sd;
 				sd.ViewType = D::TEXTURE_VIEW_SHADER_RESOURCE;
 				sd.TextureDim = D::RESOURCE_DIM_TEX_2D_ARRAY;
-				sd.Format = D::TEX_FORMAT_R32_FLOAT;
+				sd.Format = D::TEX_FORMAT_R16_UNORM;
 				sd.FirstArraySlice = 0;
 				sd.NumArraySlices = kLocalShadowSlices;
 				p.localTex->CreateView(sd, &p.localSRV);

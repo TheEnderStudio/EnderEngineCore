@@ -3060,17 +3060,22 @@ void RenderSubsystem::clearShadowCascades(ShadowSubsystem& sh) {
 UInt32 RenderSubsystem::assignLocalShadowSlices(UInt32 maxSlices) {
 	auto& b = *m_backend;
 	if (!b.ok) return 0;
-	// Spot lights only: a point light needs a cube (six slices) and is not covered yet.
+	// Clear every slot first, then hand slices to the spot lights that fit. The clear has to
+	// happen *before* the assignment: clearing from the slice *count* afterwards used to wipe
+	// the entries that had just been given a slice (the sun sits at index 0, so a single spot
+	// at index 1 was cleared right after being assigned) - and a light without a slice renders
+	// nothing, which reads as "fully lit".
+	for (size_t i = 0; i < MaxLights; ++i) b.lcBuf.lights[i].CA.z = -1.0f;
+
 	UInt32 slice = 0;
-	for (size_t i = 0; i < b.activeLights.size() && slice < maxSlices; ++i) {
+	for (size_t i = 0; i < b.activeLights.size() && i < MaxLights && slice < maxSlices; ++i) {
 		auto& lc = b.lcBuf.lights[i];
-		if ((LightType)(UInt8)lc.DT.w != LightType::Spot) { lc.CA.z = -1.0f; continue; }
+		// Spot lights only: a point light needs a cube (six slices) and is not covered yet.
+		if ((LightType)(UInt8)lc.DT.w != LightType::Spot) continue;
 		lc.CA.z = (F32)slice;
 		b.localShadowVP[slice] = Mat4(1.0f);
 		++slice;
 	}
-	// Lights past the slice budget lose their shadow rather than sharing a map.
-	for (size_t i = slice; i < MaxLights; ++i) b.lcBuf.lights[i].CA.z = -1.0f;
 	return slice;
 }
 

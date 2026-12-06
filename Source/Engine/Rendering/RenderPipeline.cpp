@@ -2,6 +2,7 @@
 #include <Engine/Rendering/VolumetricSubsystem.hpp>
 #include <Engine/Rendering/RenderSelfCheck.hpp>
 #include <Engine/PostProcess/PostProcessSubsystem.hpp>
+#include <Engine/Rendering/LightShadowMath.hpp>
 
 #include <glm/gtc/matrix_inverse.hpp>
 #include <Engine/Core/Log.hpp>
@@ -216,25 +217,28 @@ RenderPipeline::RenderPipeline(Jobs::JobExecutor& executor, const RenderPipeline
 
 				const Vec3 pos = Vec3(ld->PR);
 				// LightDesc::dir points *towards* the light (the shaders use -dir as the cone's
-				// axis), so the shadow camera has to look along -dir. Getting this backwards
-				// covers the opposite half-space: the cone then contains no geometry and the
-				// map reads as "fully lit".
+				// axis), so the shadow camera looks along -dir.
 				const Vec3 axis = -glm::normalize(Vec3(ld->DT));
 				const F32 farPlane = std::max(ld->PR.w, 1.0f);
 				// The cone's outer half-angle (LightData stores it as a cosine).
 				const F32 halfAngle = std::clamp(std::acos(std::clamp(ld->CA.y, -1.0f, 1.0f)), 0.05f, 1.35f);
 				const F32 fov = std::clamp(halfAngle * 2.0f, 0.1f, 2.7f);
-				const Vec3 up = std::abs(axis.y) > 0.99f ? Vec3(0.0f, 0.0f, 1.0f) : Vec3(0.0f, 1.0f, 0.0f);
-				const Mat4 view = glm::lookAtLH(pos, pos + axis, up);
-				Mat4 proj(0.0f);
-				const F32 f = 1.0f / std::tan(fov * 0.5f);
-				proj[0][0] = f;
-				proj[1][1] = f;
-				proj[2][2] = farPlane / (farPlane - 0.1f);
-				proj[2][3] = -(farPlane * 0.1f) / (farPlane - 0.1f);
-				proj[3][2] = 1.0f;
-				const Mat4 rasterVP = proj * view;
-				renderer.setLocalShadowViewProj(slice, bias * rasterVP);
+				const Mat4 rasterVP = makeSpotShadowViewProj(pos, axis, farPlane, fov);
+				const Mat4 sampleVP = makeShadowBiasMatrix() * rasterVP;
+				renderer.setLocalShadowViewProj(slice, sampleVP);
+				// The light's own position must land in the middle of the map at depth ~0; if it
+				// does not, the matrix and the draws disagree (wrong cone axis, far plane or
+				// bias), which is exactly the kind of bug the debug view shows as "all lit".
+				if (frame.cameraPos == frame.cameraPos) { // always true; kept for a single log per frame
+					static bool loggedLocalShadow = false;
+					if (!loggedLocalShadow) {
+						loggedLocalShadow = true;
+						const Vec4 c = sampleVP * Vec4(pos, 1.0f);
+						EInfo("LocalShadow[{}]: pos=({:.1f},{:.1f},{:.1f}) axis=({:.2f},{:.2f},{:.2f}) fov={:.1f} far={:.1f} -> uv=({:.2f},{:.2f}) z={:.3f}",
+							slice, pos.x, pos.y, pos.z, axis.x, axis.y, axis.z,
+							glm::degrees(fov), farPlane, c.x, c.y, c.z);
+					}
+				}
 				for (const SceneDraw& draw : frame.sceneDraws) {
 					switch (draw.kind) {
 					case SceneDraw::Kind::Single:

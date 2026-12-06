@@ -702,14 +702,9 @@ Result<void, CoreError> FroxelBackend::render(const VolumetricInput& input, cons
 	// Local lights: the first eight as the shading paths packed them (CI/DT/PR/CA per light).
 	const UInt32 lightCount = std::min<UInt32>(input.lightCount, 8u);
 	cb.lightCount = Vec4((F32)lightCount, 0.0f, 0.0f, 0.0f);
-<<<<<<< HEAD
 	cb.localShadow = Vec4(cfg.localLightShadows ? 1.0f : 0.0f, (F32)cfg.localShadowSteps, cfg.debugMode == 4u ? 1.0f : 0.0f, 0.0f);
-	cb.noiseParams = Vec4(cfg.noiseStrength, cfg.noiseScale, std::fmod(input.timeSec * cfg.noiseSpeed, 64.0f), std::clamp(cfg.froxelJitter, 0.0f, 1.0f));
-	for (int i = 0; i < 4; ++i) cb.localShadowVP[i] = input.localShadowVP[i];
-=======
-	cb.localShadow = Vec4(cfg.localLightShadows ? 1.0f : 0.0f, (F32)cfg.localShadowSteps, 0.0f, 0.0f);
 	cb.noiseParams = Vec4(cfg.noiseStrength, cfg.noiseScale, std::fmod(input.timeSec * cfg.noiseSpeed, 64.0f), 0.0f);
->>>>>>> parent of f085c13 (Added random jitter for froxel volumetric fog to reduce hardness of edge with accumulation)
+	for (int i = 0; i < 4; ++i) cb.localShadowVP[i] = input.localShadowVP[i];
 	for (UInt32 i = 0; i < lightCount; ++i) {
 		cb.lights[i * 4 + 0] = input.lights.lights[i].CI;
 		cb.lights[i * 4 + 1] = input.lights.lights[i].DT;
