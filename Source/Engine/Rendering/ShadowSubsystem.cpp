@@ -13,12 +13,22 @@ namespace D = Diligent;
 
 EE_NAMESPACE_RENDERING_BEGIN
 
+/// One depth slice per local light; four is enough for the Demo's lights and keeps the array
+/// small. A point light would take six slices of its own (cube), which is the next step.
+constexpr UInt32 kLocalShadowSlices = 4;
+constexpr UInt32 kLocalShadowRes = 1024;
+
 struct ShadowSubsystem::Impl {
 	RenderSubsystem* renderer = nullptr;
 	ShadowConfig cfg;
 	D::ShadowMapManager mgr;
 	D::RefCntAutoPtr<D::ISampler> cmpSampler;
 	D::RefCntAutoPtr<D::IBuffer> frameCB;
+	/// Local light shadows: one 2D array of depth slices, plus the matrix each was rendered with.
+	D::RefCntAutoPtr<D::ITexture> localTex;
+	D::RefCntAutoPtr<D::ITextureView> localSRV;
+	D::RefCntAutoPtr<D::ITextureView> localDSVs[kLocalShadowSlices];
+	Mat4 localVP[kLocalShadowSlices] = { Mat4(1.0f), Mat4(1.0f), Mat4(1.0f), Mat4(1.0f) };
 	Diligent::ShadowMapAttribs shadowAttribs;
 	/// Cascade transforms as handed to the shader: the manager's, with the optional
 	/// light-space depth extension already applied (see distribute()).
@@ -95,12 +105,62 @@ Result<void, CoreError> ShadowSubsystem::onInitialize() {
 	p.mgr.Initialize(device, nullptr, si);
 	p.initialized = true;
 
+	// Local light shadow array: one depth slice per spot light. Created here rather than in a
+	// subsystem of its own because it shares the sampler and the depth-only draw path.
+	{
+		D::TextureDesc td;
+		td.Name = "LocalLightShadows";
+		td.Type = D::RESOURCE_DIM_TEX_2D_ARRAY;
+		td.Width = kLocalShadowRes;
+		td.Height = kLocalShadowRes;
+		td.ArraySize = kLocalShadowSlices;
+		td.Format = D::TEX_FORMAT_D32_FLOAT;
+		td.BindFlags = D::BIND_DEPTH_STENCIL | D::BIND_SHADER_RESOURCE;
+		td.Usage = D::USAGE_DEFAULT;
+		device->CreateTexture(td, nullptr, &p.localTex);
+		if (p.localTex) {
+			// The whole array as one comparison-samplable SRV. The view type must stay
+			// TEXTURE_VIEW_SHADER_RESOURCE: it is the *sampler* declared SamplerComparisonState
+			// in the shader that makes the fetch a comparison, and Diligent's own
+			// ShadowMapManager builds its cascades the same way - a DEPTH_STENCIL view is
+			// rejected by the pipeline signature ("SHADER_RESOURCE is expected"). The format is
+			// the filterable counterpart of the depth format (D32 -> R32).
+			{
+				D::TextureViewDesc sd;
+				sd.ViewType = D::TEXTURE_VIEW_SHADER_RESOURCE;
+				sd.TextureDim = D::RESOURCE_DIM_TEX_2D_ARRAY;
+				sd.Format = D::TEX_FORMAT_R32_FLOAT;
+				sd.FirstArraySlice = 0;
+				sd.NumArraySlices = kLocalShadowSlices;
+				p.localTex->CreateView(sd, &p.localSRV);
+			}
+			for (UInt32 i = 0; i < kLocalShadowSlices; ++i) {
+				// A single slice of the array: the dimension has to stay TEX_2D_ARRAY, because
+				// D3D12 rejects a non-zero FirstArraySlice on a plain 2D view ("offset is not
+				// supported for non-array view").
+				D::TextureViewDesc vd;
+				vd.ViewType = D::TEXTURE_VIEW_DEPTH_STENCIL;
+				vd.TextureDim = D::RESOURCE_DIM_TEX_2D_ARRAY;
+				vd.FirstArraySlice = i;
+				vd.NumArraySlices = 1;
+				p.localTex->CreateView(vd, &p.localDSVs[i]);
+			}
+			EInfo("Shadow: {} local light slices @ {}x{}", kLocalShadowSlices, kLocalShadowRes, kLocalShadowRes);
+		}
+		else {
+			EWarn("Shadow: local light shadow array could not be created");
+		}
+	}
+
 	EInfo("Shadow: {} cascades @ {}x{} ready", p.cfg.numCascades, p.cfg.resolution, p.cfg.resolution);
 	return {};
 }
 
 void ShadowSubsystem::onShutdown() {
 	m_impl->mgr = D::ShadowMapManager{};
+	for (UInt32 i = 0; i < kLocalShadowSlices; ++i) m_impl->localDSVs[i].Release();
+	m_impl->localSRV.Release();
+	m_impl->localTex.Release();
 	m_impl->initialized = false;
 }
 
@@ -188,4 +248,21 @@ void ShadowSubsystem::distribute(const Vec3& lightDir, const Vec3& eye, const Ve
 	}
 }
 
+UInt32 ShadowSubsystem::localShadowSlices() const { return m_impl->localSRV ? kLocalShadowSlices : 0u; }
+UInt32 ShadowSubsystem::localShadowResolution() const { return kLocalShadowRes; }
+
+TextureDSV ShadowSubsystem::getLocalDSV(UInt32 slice) const {
+	return slice < kLocalShadowSlices ? m_impl->localDSVs[slice].RawPtr() : nullptr;
+}
+
+void* ShadowSubsystem::getLocalSRV() const { return m_impl->localSRV.RawPtr(); }
+void* ShadowSubsystem::getLocalSampler() const { return m_impl->cmpSampler.RawPtr(); }
+
+void ShadowSubsystem::setLocalViewProj(UInt32 slice, const Mat4& vp) {
+	if (slice < kLocalShadowSlices) m_impl->localVP[slice] = vp;
+}
+
+Mat4 ShadowSubsystem::getLocalViewProj(UInt32 slice) const {
+	return slice < kLocalShadowSlices ? m_impl->localVP[slice] : Mat4(1.0f);
+}
 EE_NAMESPACE_RENDERING_END

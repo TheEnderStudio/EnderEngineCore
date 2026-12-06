@@ -37,6 +37,24 @@ public:
 	/// @brief Get pre-computed world-to-shadow-map-UV-depth matrix for a cascade.
 	Mat4 getWorldToShadowMapUVDepth(UInt32 c) const;
 
+	// ---- local (spot) light shadows ------------------------------------------------
+	// One depth slice per spot light, in a single 2D-array texture: the volumetric pass reads
+	// the whole array at once and the material shader picks its light's slice. A point light
+	// needs six of these and is not covered yet.
+	/// @brief How many local light slices the array has (0 when the pass is unavailable).
+	EE_NODISCARD UInt32 localShadowSlices() const;
+	/// @brief Resolution of one slice (square).
+	EE_NODISCARD UInt32 localShadowResolution() const;
+	/// @brief Depth-stencil view of one slice, for clearing and rendering.
+	EE_NODISCARD TextureDSV getLocalDSV(UInt32 slice) const;
+	/// @brief The whole array as a shader resource view (compare-sampled).
+	EE_NODISCARD void* getLocalSRV() const;
+	/// @brief The comparison sampler the array is bound with.
+	EE_NODISCARD void* getLocalSampler() const;
+	/// @brief View-projection a light's slice was rendered with (world -> light clip).
+	void setLocalViewProj(UInt32 slice, const Mat4& vp);
+	EE_NODISCARD Mat4 getLocalViewProj(UInt32 slice) const;
+
 	/// @brief Get cascade split distances in camera space (Z end for each cascade).
 	Vec4 getCascadeSplitDistances() const;
 

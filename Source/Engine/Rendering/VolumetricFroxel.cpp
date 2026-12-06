@@ -54,6 +54,8 @@ void GetSceneDepthSize(out uint2 dim) { uint samples; g_Depth.GetDimensions(dim.
 /// @brief Constants and the medium helpers shared by both passes.
 static const char* g_FroxelCommon = R"(
 Texture2DArray                g_ShadowMap  : register(t1);
+Texture2DArray                g_LocalShadowMap : register(t3);
+SamplerComparisonState        g_LocalShadowSampler : register(s3);
 Texture3D<float>              g_Noise      : register(t2);
 SamplerState                  g_NoiseSampler : register(s2);
 SamplerComparisonState        g_ShadowSampler : register(s1);
@@ -77,6 +79,7 @@ cbuffer VolCB : register(b0)
     float4   g_Lights[4 * 8];
     float4   g_LocalShadow;   // x = enabled, y = steps
     float4   g_NoiseParams;   // x = strength, y = scale, z = time
+    float4x4 g_LocalShadowVP[4]; // world -> that light's shadow UV/depth (LightData::CA.z)
 };
 
 
@@ -139,24 +142,20 @@ float SliceDistance(float sliceIndex, float nearDist, float farDist, float slice
     return nearDist * pow(k, saturate(sliceIndex / max(slices, 1.0)));
 }
 
-// Interleaved gradient noise: cheap, well distributed, and different for every (x, y) pair.
-float IgnoreGradientNoise(float2 p)
-{
-    return frac(52.9829189 * frac(0.06711056 * p.x + 0.00583715 * p.y));
-}
-
-// Three decorrelated values in [0,1) per froxel and per frame. The frame phase is what makes
-// the jitter average out in the temporal accumulation instead of forming a static pattern.
-float3 FroxelJitter(uint3 cell, float frame)
-{
-    const float2 p = float2(cell.xy) + float2((float)cell.z * 37.0, (float)cell.z * 17.0);
-    return float3(
-        IgnoreGradientNoise(p + frame * 13.0),
-        IgnoreGradientNoise(p.yx * 1.7 + frame * 29.0),
-        IgnoreGradientNoise(p * 0.31 + frame * 7.0));
-}
-
 #define MAX_LIGHTS 8
+
+// Spot light occlusion: project the sample into the light's slice and compare. The slice index
+// comes from LightData::CA.z (-1 when the light has no shadow map).
+float LocalLightShadow(float3 p, float sliceIndex)
+{
+    if (sliceIndex < 0.0) return 1.0;
+    const uint slice = (uint)sliceIndex;
+    if (slice >= 4u) return 1.0;
+    float4 sc = mul(g_LocalShadowVP[slice], float4(p, 1.0));
+    sc.xyz /= max(sc.w, 1e-6);
+    if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z < 0.0 || sc.z > 1.0) return 1.0;
+    return g_LocalShadowMap.SampleCmpLevelZero(g_LocalShadowSampler, float3(sc.xy, (float)slice), sc.z - 0.002).r;
+}
 
 // Local lights add in-scattering along the cell's view ray. No shadowing: the volumetric pass
 // has no per-light shadow data, so a point light lights the fog around it but does not cast
@@ -217,7 +216,7 @@ float3 LocalLightScattering(float3 p, float3 rayDir, float g)
             const float ca = dot(normalize(-DT.xyz), -Ldir);
             att *= saturate((ca - CA.y) / max(CA.x - CA.y, 1e-3));
         }
-        att *= LightScreenVisibility(p, PR.xyz);
+        att *= LightScreenVisibility(p, PR.xyz) * LocalLightShadow(p, CA.z);
         sum += CI.rgb * (CI.a * att) * HGPhase(dot(rayDir, Ldir), g);
     }
     return sum;
@@ -238,21 +237,12 @@ void main(uint3 DTid : SV_DispatchThreadID)
     const float slices = max(g_FroxelParams.x, 1.0);
     const float nearDist = max(g_FroxelParams.y, 1e-3);
     const float maxDist = g_FroxelParams.w;
-    // Jitter the evaluation point inside the cell: the grid's structure becomes per-frame
-    // noise that the temporal accumulation averages out - the cheap alternative to a finer
-    // grid.
-    const float3 jitter = FroxelJitter(DTid, g_Quality.z) - 0.5;   // [-0.5, 0.5]
-    const float jitterAmt = saturate(g_NoiseParams.w);
-    const float2 cellUV = 1.0 / float2(dim.xy);
-    // The cell's view direction: its 8x8 pixel tile, nudged inside the cell.
-    const float2 uv = (float2(DTid.xy * 8u) + 4.0) / float2(dim.xy * 8u) + jitter.xy * jitterAmt * cellUV;
     const float z0 = SliceDistance((float)DTid.z, nearDist, maxDist, slices);
     const float z1 = SliceDistance((float)DTid.z + 1.0, nearDist, maxDist, slices);
-    // Uniform inside the slice: with the jitter this is a one-sample Monte Carlo estimate of
-    // the slice's average, which converges once the frames are accumulated.
-    const float zMid = z0 + (z1 - z0) * saturate(0.5 + jitter.z * jitterAmt);
+    const float zMid = 0.5 * (z0 + z1);
 
-
+    // The cell's view direction: the centre of its 8x8 pixel tile.
+    const float2 uv = (float2(DTid.xy * 8u) + 4.0) / float2(dim.xy * 8u);
     float4 clip = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
     float4 worldH = mul(g_ViewProjInv, clip);
     const float3 camPos = g_CameraPos.xyz;
@@ -276,6 +266,24 @@ void main(uint3 DTid : SV_DispatchThreadID)
     }
     inLight += g_SunColor.rgb * (g_SunDir.w * phase * sunVis);
     inLight += LocalLightScattering(p, rayDir, g);
+
+    // Debug view (VolumetricConfig::debugMode == 4): show the spot shadow term itself, so a
+    // shadow that is not being sampled is distinguishable from a light that is simply not
+    // occluded by anything.
+    if (g_LocalShadow.z > 0.5)
+    {
+        float vis = 1.0;
+        const uint dbgCount = min((uint)max(g_LightCount.x, 0.0), (uint)MAX_LIGHTS);
+        for (uint i = 0; i < dbgCount; ++i)
+        {
+            const float4 dbgCA = g_Lights[i * 4 + 3];
+            if (dbgCA.z < 0.0) continue;
+            vis = LocalLightShadow(p, dbgCA.z);
+            break;
+        }
+        g_Volume[DTid] = float4(vis, vis, vis, 1.0);
+        return;
+    }
 
     // rgb = in-scattered radiance per unit length, a = extinction.
     g_Volume[DTid] = float4(inLight * dens, dens);
@@ -409,7 +417,8 @@ struct VolCBData {
 	Vec4 lightCount;     // x = number of local lights
 	Vec4 lights[32];     // 8 lights x 4 vec4, the same packing the shading shaders use
 	Vec4 localShadow;    // x = enabled, y = steps
-	Vec4 noiseParams;    // x = strength, y = scale, z = time
+	Vec4 noiseParams;
+	Mat4 localShadowVP[4];
 };
 
 constexpr UInt32 kTileSize = 8;
@@ -542,6 +551,7 @@ bool FroxelBackend::createPipelines() {
 			if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "VolCB")) v->Set(m_volCB);
 			if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_ShadowSampler")) v->Set(m_cmpSampler);
 			if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_NoiseSampler")) v->Set(m_noiseSampler);
+			if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_LocalShadowSampler")) v->Set(m_cmpSampler);
 			if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_VolumeSampler")) v->Set(m_volumeSampler);
 		}
 	}
@@ -692,8 +702,14 @@ Result<void, CoreError> FroxelBackend::render(const VolumetricInput& input, cons
 	// Local lights: the first eight as the shading paths packed them (CI/DT/PR/CA per light).
 	const UInt32 lightCount = std::min<UInt32>(input.lightCount, 8u);
 	cb.lightCount = Vec4((F32)lightCount, 0.0f, 0.0f, 0.0f);
-	cb.localShadow = Vec4(cfg.localLightShadows ? 1.0f : 0.0f, (F32)cfg.localShadowSteps, 0.0f, 0.0f);
+<<<<<<< HEAD
+	cb.localShadow = Vec4(cfg.localLightShadows ? 1.0f : 0.0f, (F32)cfg.localShadowSteps, cfg.debugMode == 4u ? 1.0f : 0.0f, 0.0f);
 	cb.noiseParams = Vec4(cfg.noiseStrength, cfg.noiseScale, std::fmod(input.timeSec * cfg.noiseSpeed, 64.0f), std::clamp(cfg.froxelJitter, 0.0f, 1.0f));
+	for (int i = 0; i < 4; ++i) cb.localShadowVP[i] = input.localShadowVP[i];
+=======
+	cb.localShadow = Vec4(cfg.localLightShadows ? 1.0f : 0.0f, (F32)cfg.localShadowSteps, 0.0f, 0.0f);
+	cb.noiseParams = Vec4(cfg.noiseStrength, cfg.noiseScale, std::fmod(input.timeSec * cfg.noiseSpeed, 64.0f), 0.0f);
+>>>>>>> parent of f085c13 (Added random jitter for froxel volumetric fog to reduce hardness of edge with accumulation)
 	for (UInt32 i = 0; i < lightCount; ++i) {
 		cb.lights[i * 4 + 0] = input.lights.lights[i].CI;
 		cb.lights[i * 4 + 1] = input.lights.lights[i].DT;
@@ -708,6 +724,7 @@ Result<void, CoreError> FroxelBackend::render(const VolumetricInput& input, cons
 	// ---- pass 1: inject the medium into the volume ----
 	if (auto* v = m_injectSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_ShadowMap")) v->Set(static_cast<D::ITextureView*>(input.shadowSRV), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 	if (auto* v = m_injectSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_Noise")) { if (input.noiseSRV) v->Set(static_cast<D::ITextureView*>(input.noiseSRV), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE); }
+	if (auto* v = m_injectSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_LocalShadowMap")) { if (input.localShadowSRV) v->Set(static_cast<D::ITextureView*>(input.localShadowSRV), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE); }
 	if (auto* v = m_injectSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_Volume")) v->Set(m_volumeUAV[0], D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 	if (auto* v = m_injectSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_Depth")) v->Set(static_cast<D::ITextureView*>(input.depthSRV), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 	context->SetPipelineState(m_injectPso[variant]);

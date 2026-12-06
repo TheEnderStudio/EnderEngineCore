@@ -1217,6 +1217,8 @@ struct RenderSubsystem::RenderBackend {
 	CamData cam; CameraHandle camHandle;
 	Vec4 ambient = Vec4(0.30f, 0.30f, 0.35f, 1.0f);
 	LightConstants lcBuf;
+	/// Local light shadow matrices, uploaded with the frame constants.
+	Mat4 localShadowVP[4] = { Mat4(1.0f), Mat4(1.0f), Mat4(1.0f), Mat4(1.0f) };
 	Vector<LightHandle> activeLights;
 
 	D::RefCntAutoPtr<D::IBuffer> frameCB, lightCB, instanceCB, bboardVB, bboardIB;
@@ -2723,7 +2725,7 @@ static Vec4 objectMetallicRough(const MaterialDesc& d, bool useOrmAsAo, F32 aoOv
 
 	void drawShadowPass(ShadowSubsystem& sh, MeshHandle mh, const Mat4& wm) {
 		auto* md = meshes.get(mh.index, mh.generation); if (!md) return;
-		auto* pd = psos.get(shadowPSO.index, shadowPSO.generation); if (!pd) return;
+	auto* pd = psos.get(shadowPSO.index, shadowPSO.generation); if (!pd) return;
 		ctx->SetPipelineState(pd->pso);
 		ctx->CommitShaderResources(pd->srb, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 		D::Uint64 vo = 0; D::IBuffer* vbs[] = { md->vb.RawPtr() };
@@ -2743,6 +2745,46 @@ static Vec4 objectMetallicRough(const MaterialDesc& d, bool useOrmAsAo, F32 aoOv
 		}
 	}
 };
+
+// Depth-only draw into one local light's shadow slice: the same pipeline and geometry as the
+// cascaded pass, with the light's matrices instead of the cascade's.
+void drawLocalShadowSlice(D::IDeviceContext* ctx, D::IPipelineState* pso, D::IShaderResourceBinding* srb,
+	D::IBuffer* frameCB, MeshHandle mh, const Mat4& lightViewProj, const Mat4& wm,
+	D::ITextureView* dsv, UInt32 resolution,
+	std::function<MeshData*(MeshHandle)> const& getMesh) {
+	auto* md = getMesh(mh);
+	if (!md || !dsv) return;
+	ctx->SetPipelineState(pso);
+	ctx->CommitShaderResources(srb, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+	D::Uint64 vo = 0;
+	D::IBuffer* vbs[] = { md->vb.RawPtr() };
+	ctx->SetVertexBuffers(0, 1, vbs, &vo, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION, D::SET_VERTEX_BUFFERS_FLAG_RESET);
+	ctx->SetIndexBuffer(md->ib, 0, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+	D::Viewport vp;
+	vp.Width = (float)resolution;
+	vp.Height = (float)resolution;
+	vp.MinDepth = 0;
+	vp.MaxDepth = 1;
+	ctx->SetViewports(1, &vp, resolution, resolution);
+	D::ITextureView* nr = nullptr;
+	ctx->SetRenderTargets(0, &nr, dsv, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+	FrameConstants fc{};
+	fc.viewProj = lightViewProj * wm;
+	fc.cameraPos = Vec4(0, 0, 0, 1);
+	fc.ambient = Vec4(0);
+	fc.lightCount = 0;
+	void* m = nullptr;
+	ctx->MapBuffer(frameCB, D::MAP_WRITE, D::MAP_FLAG_DISCARD, m);
+	if (m) { memcpy(m, &fc, sizeof(fc)); ctx->UnmapBuffer(frameCB, D::MAP_WRITE); }
+	for (auto& s : md->sub) {
+		D::DrawIndexedAttribs da;
+		da.IndexType = D::VT_UINT32;
+		da.NumIndices = s.indexCount;
+		da.FirstIndexLocation = s.indexOffset;
+		da.BaseVertex = s.vertexOffset;
+		ctx->DrawIndexed(da);
+	}
+}
 
 // ===================================================================
 // RenderSubsystem public API
@@ -2801,18 +2843,20 @@ Result<void, RenderError> RenderSubsystem::updateCamera(CameraHandle h, const Ca
 void RenderSubsystem::setActiveCamera(CameraHandle h) { auto* c = m_backend->cameras.get(h.index, h.generation); if (c) { m_backend->camHandle = h; m_backend->cam = *c; } }
 CameraHandle RenderSubsystem::activeCamera() const { return m_backend->camHandle; }
 
+// LightData::CA packs (innerCone, outerCone, localShadowSlice, reserved): the slice index is
+// written by assignLocalShadowSlices() and read by the shading and the volumetric shaders.
 Result<LightHandle, RenderError> RenderSubsystem::createLight(const LightDesc& d) {
 	if (!m_backend->ok) return RenderError::NotInitialized;
 	if (m_backend->activeLights.size() >= MaxLights) return RenderError::PoolExhausted;
 	RenderLightData ld; ld.desc = d; auto a = m_backend->lights.allocate(); *m_backend->lights.getUnchecked(a.index) = ld;
 	LightHandle h{ a.index, a.generation }; m_backend->activeLights.push_back(h);
 	UInt32 i = (UInt32)m_backend->activeLights.size() - 1;
-	auto& lc = m_backend->lcBuf.lights[i]; lc.CI = Vec4(d.color, d.intensity); lc.DT = Vec4(d.dir, (F32)(UInt8)d.type); lc.PR = Vec4(d.pos, d.range); lc.CA = Vec4(d.innerCone, d.outerCone, 0, 0);
+	auto& lc = m_backend->lcBuf.lights[i]; lc.CI = Vec4(d.color, d.intensity); lc.DT = Vec4(d.dir, (F32)(UInt8)d.type); lc.PR = Vec4(d.pos, d.range); lc.CA = Vec4(d.innerCone, d.outerCone, -1.0f, 0.0f);
 	return h;
 }
 Result<void, RenderError> RenderSubsystem::updateLight(LightHandle h, const LightDesc& d) {
 	auto* ld = m_backend->lights.get(h.index, h.generation); if (!ld) return RenderError::LightNotFound;
-	ld->desc = d; for (size_t i = 0; i < m_backend->activeLights.size(); ++i) { if (m_backend->activeLights[i] == h) { auto& lc = m_backend->lcBuf.lights[i]; lc.CI = Vec4(d.color, d.intensity); lc.DT = Vec4(d.dir, (F32)(UInt8)d.type); lc.PR = Vec4(d.pos, d.range); lc.CA = Vec4(d.innerCone, d.outerCone, 0, 0); break; } }
+	ld->desc = d; for (size_t i = 0; i < m_backend->activeLights.size(); ++i) { if (m_backend->activeLights[i] == h) { auto& lc = m_backend->lcBuf.lights[i]; lc.CI = Vec4(d.color, d.intensity); lc.DT = Vec4(d.dir, (F32)(UInt8)d.type); lc.PR = Vec4(d.pos, d.range); lc.CA = Vec4(d.innerCone, d.outerCone, -1.0f, 0.0f); break; } }
 	return {};
 }
 void RenderSubsystem::setAmbientLight(const Vec3& c, F32 i) {
@@ -3011,6 +3055,58 @@ void RenderSubsystem::clearShadowCascades(ShadowSubsystem& sh) {
 			b.ctx->ClearDepthStencil(dsv, D::CLEAR_DEPTH_FLAG, 1.0f, 0, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 		}
 	}
+}
+
+UInt32 RenderSubsystem::assignLocalShadowSlices(UInt32 maxSlices) {
+	auto& b = *m_backend;
+	if (!b.ok) return 0;
+	// Spot lights only: a point light needs a cube (six slices) and is not covered yet.
+	UInt32 slice = 0;
+	for (size_t i = 0; i < b.activeLights.size() && slice < maxSlices; ++i) {
+		auto& lc = b.lcBuf.lights[i];
+		if ((LightType)(UInt8)lc.DT.w != LightType::Spot) { lc.CA.z = -1.0f; continue; }
+		lc.CA.z = (F32)slice;
+		b.localShadowVP[slice] = Mat4(1.0f);
+		++slice;
+	}
+	// Lights past the slice budget lose their shadow rather than sharing a map.
+	for (size_t i = slice; i < MaxLights; ++i) b.lcBuf.lights[i].CA.z = -1.0f;
+	return slice;
+}
+
+void RenderSubsystem::setLocalShadowViewProj(UInt32 slice, const Mat4& worldToUV) {
+	auto& b = *m_backend;
+	if (slice < 4) b.localShadowVP[slice] = worldToUV;
+}
+
+Mat4 RenderSubsystem::localShadowViewProj(UInt32 slice) const {
+	auto& b = *m_backend;
+	return slice < 4 ? b.localShadowVP[slice] : Mat4(1.0f);
+}
+
+void RenderSubsystem::clearLocalShadows(ShadowSubsystem& sh) {
+	auto& b = *m_backend;
+	if (!b.ok) return;
+	for (UInt32 i = 0; i < sh.localShadowSlices(); ++i) {
+		auto* dsv = static_cast<D::ITextureView*>(sh.getLocalDSV(i));
+		if (!dsv) continue;
+		b.ctx->SetRenderTargets(0, nullptr, dsv, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+		b.ctx->ClearDepthStencil(dsv, D::CLEAR_DEPTH_FLAG, 1.0f, 0, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+	}
+}
+
+void RenderSubsystem::renderLocalShadowPass(ShadowSubsystem& sh, UInt32 slice, const Mat4& viewProj,
+	MeshHandle mh, const Mat4& wm) {
+	auto& b = *m_backend;
+	if (!b.ok || !sh.localShadowSlices()) return;
+	auto* pd = m_backend->psos.get(m_backend->shadowPSO.index, m_backend->shadowPSO.generation);
+	if (!pd) return;
+	auto* dsv = static_cast<D::ITextureView*>(sh.getLocalDSV(slice));
+	if (!dsv) return;
+	sh.setLocalViewProj(slice, viewProj);
+	drawLocalShadowSlice(b.ctx, pd->pso, pd->srb.RawPtr(), b.frameCB, mh, viewProj, wm, dsv,
+		sh.localShadowResolution(),
+		[this](MeshHandle h) { return m_backend->meshes.get(h.index, h.generation); });
 }
 
 void RenderSubsystem::getCameraMatrices(Mat4& view, Mat4& proj) const { view = m_backend->cam.view; proj = m_backend->cam.proj; }

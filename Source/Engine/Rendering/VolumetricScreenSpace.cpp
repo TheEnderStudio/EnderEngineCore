@@ -50,6 +50,8 @@ void GetSceneDepthSize(out uint2 dim) { uint samples; g_Depth.GetDimensions(dim.
 /// @brief The march itself: one thread per (possibly reduced-resolution) pixel.
 static const char* g_ScreenMarchBody = R"(
 Texture2DArray                g_ShadowMap  : register(t1);
+Texture2DArray                g_LocalShadowMap : register(t3);
+SamplerComparisonState        g_LocalShadowSampler : register(s3);
 Texture3D<float>              g_Noise      : register(t2);
 SamplerState                  g_NoiseSampler : register(s2);
 SamplerComparisonState        g_ShadowSampler : register(s1);
@@ -71,9 +73,23 @@ cbuffer VolCB : register(b0)
     float4   g_Lights[4 * 8]; // 8 lights x (CI, DT, PR, CA), the shading shaders' packing
     float4   g_LocalShadow;   // x = enabled, y = steps
     float4   g_NoiseParams;   // x = strength, y = scale, z = time
+    float4x4 g_LocalShadowVP[4]; // world -> that light's shadow UV/depth (LightData::CA.z)
 };
 
 #define MAX_LIGHTS 8
+
+// Spot light occlusion: project the sample into the light's slice and compare. The slice index
+// comes from LightData::CA.z (-1 when the light has no shadow map).
+float LocalLightShadow(float3 p, float sliceIndex)
+{
+    if (sliceIndex < 0.0) return 1.0;
+    const uint slice = (uint)sliceIndex;
+    if (slice >= 4u) return 1.0;
+    float4 sc = mul(g_LocalShadowVP[slice], float4(p, 1.0));
+    sc.xyz /= max(sc.w, 1e-6);
+    if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z < 0.0 || sc.z > 1.0) return 1.0;
+    return g_LocalShadowMap.SampleCmpLevelZero(g_LocalShadowSampler, float3(sc.xy, (float)slice), sc.z - 0.002).r;
+}
 
 #define PI 3.14159265358979
 
@@ -148,7 +164,7 @@ float3 LocalLightScattering(float3 p, float3 rayDir, float g)
             const float ca = dot(normalize(-DT.xyz), -Ldir);
             att *= saturate((ca - CA.y) / max(CA.x - CA.y, 1e-3));
         }
-        att *= LightScreenVisibility(p, PR.xyz);
+        att *= LightScreenVisibility(p, PR.xyz) * LocalLightShadow(p, CA.z);
         sum += CI.rgb * (CI.a * att) * HGPhase(dot(rayDir, Ldir), g);
     }
     return sum;
@@ -265,6 +281,23 @@ void main(uint2 DTid : SV_DispatchThreadID)
         if (transmittance < 0.002) break;
     }
 
+    // Debug view (VolumetricConfig::debugMode == 4): the spot shadow term at mid-ray.
+    if (g_LocalShadow.z > 0.5)
+    {
+        float vis = 1.0;
+        const float3 mid = camPos + rayDir * (marchLen * 0.5);
+        const uint dbgCount = min((uint)max(g_LightCount.x, 0.0), (uint)MAX_LIGHTS);
+        for (uint i = 0; i < dbgCount; ++i)
+        {
+            const float4 dbgCA = g_Lights[i * 4 + 3];
+            if (dbgCA.z < 0.0) continue;
+            vis = LocalLightShadow(mid, dbgCA.z);
+            break;
+        }
+        g_Out[DTid] = float4(vis, vis, vis, 1.0);
+        return;
+    }
+
     g_Out[DTid] = float4(scattering, saturate(transmittance));
 }
 )";
@@ -340,6 +373,7 @@ struct VolCBData {
 	Vec4 lights[32];
 	Vec4 localShadow;
 	Vec4 noiseParams;
+	Mat4 localShadowVP[4];
 };
 
 constexpr UInt32 kVolCBAlign = 16;
@@ -479,6 +513,7 @@ bool ScreenSpaceBackend::createPipelines() {
 			if (auto* v = m_marchSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "VolCB")) v->Set(m_volCB);
 			if (auto* v = m_marchSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_ShadowSampler")) v->Set(m_cmpSampler);
 			if (auto* v = m_marchSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_NoiseSampler")) v->Set(m_noiseSampler);
+			if (auto* v = m_marchSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_LocalShadowSampler")) v->Set(m_cmpSampler);
 		}
 		if (m_upsampleSrb[variant]) {
 			if (auto* v = m_upsampleSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "UpCB")) v->Set(m_upCB);
@@ -590,8 +625,9 @@ Result<void, CoreError> ScreenSpaceBackend::render(const VolumetricInput& input,
 	for (int i = 0; i < 8; ++i) cb.skyCorners[i] = input.skyCorners[i];
 	const UInt32 localLights = std::min<UInt32>(input.lightCount, 8u);
 	cb.lightCount = Vec4((F32)localLights, 0.0f, 0.0f, 0.0f);
-	cb.localShadow = Vec4(cfg.localLightShadows ? 1.0f : 0.0f, (F32)cfg.localShadowSteps, 0.0f, 0.0f);
+	cb.localShadow = Vec4(cfg.localLightShadows ? 1.0f : 0.0f, (F32)cfg.localShadowSteps, cfg.debugMode == 4u ? 1.0f : 0.0f, 0.0f);
 	cb.noiseParams = Vec4(cfg.noiseStrength, cfg.noiseScale, std::fmod(input.timeSec * cfg.noiseSpeed, 64.0f), 0.0f);
+	for (int i = 0; i < 4; ++i) cb.localShadowVP[i] = input.localShadowVP[i];
 	for (UInt32 i = 0; i < localLights; ++i) {
 		cb.lights[i * 4 + 0] = input.lights.lights[i].CI;
 		cb.lights[i * 4 + 1] = input.lights.lights[i].DT;
@@ -607,6 +643,7 @@ Result<void, CoreError> ScreenSpaceBackend::render(const VolumetricInput& input,
 	if (auto* v = m_marchSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_Depth")) v->Set(static_cast<D::ITextureView*>(input.depthSRV), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 	if (auto* v = m_marchSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_ShadowMap")) v->Set(static_cast<D::ITextureView*>(input.shadowSRV), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 	if (auto* v = m_marchSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_Noise")) { if (input.noiseSRV) v->Set(static_cast<D::ITextureView*>(input.noiseSRV), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE); }
+	if (auto* v = m_marchSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_LocalShadowMap")) { if (input.localShadowSRV) v->Set(static_cast<D::ITextureView*>(input.localShadowSRV), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE); }
 	if (auto* v = m_marchSrb[variant]->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_Out")) v->Set(m_marchUAV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 
 	context->SetPipelineState(m_marchPso[variant]);

@@ -128,6 +128,35 @@ public:
 	void renderShadowPassIndirect(class ShadowSubsystem& shadow, MeshHandle mesh, ComputeSRV worldMatSRV, ComputeSRV indicesSRV, ComputeBuf argsBuf, UInt32 argsByteOffset);
 	void clearShadowCascades(class ShadowSubsystem& shadow);
 
+	// ---- local (spot) light shadows ------------------------------------------------
+	/// @brief Clears every local light shadow slice to far depth.
+	void clearLocalShadows(class ShadowSubsystem& shadow);
+
+	/**
+	 * @brief Assigns shadow slices to the scene's spot lights and returns how many.
+	 *
+	 * Writes each chosen light's slice index into the light data the shaders read, so the
+	 * shading and the volumetric pass agree on which map belongs to which light. Called once
+	 * per frame before the shadow draws.
+	 */
+	UInt32 assignLocalShadowSlices(UInt32 maxSlices);
+
+	/// @brief View-projection assigned to a slice, for the caller's shadow draws.
+	EE_NODISCARD Mat4 localShadowViewProj(UInt32 slice) const;
+	/// @brief The world -> shadow UV/depth matrix the shaders sample with (NDC remap folded in).
+	void setLocalShadowViewProj(UInt32 slice, const Mat4& worldToUV);
+	/**
+	 * @brief Renders one mesh into a local light's shadow slice.
+	 *
+	 * Reuses the cascaded shadow map's depth-only pipeline, but with the light's own
+	 * view-projection and depth target - the pass is the same work, only the matrices differ.
+	 * @param shadow  Owns the array (its resolution and DSVs).
+	 * @param slice   Which light's slice.
+	 * @param viewProj  World -> light clip, the inverse of what the sampling shader applies.
+	 */
+	void renderLocalShadowPass(class ShadowSubsystem& shadow, UInt32 slice, const Mat4& viewProj,
+		MeshHandle mesh, const Mat4& world);
+
 	// -------------------------------------------------------------------
 	// Accessors for ray tracing integration
 	// -------------------------------------------------------------------

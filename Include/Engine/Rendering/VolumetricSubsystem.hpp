@@ -39,6 +39,11 @@ struct VolumetricInput {
 	/// Local lights, as the shading paths receive them (see RenderSubsystem::getActiveLights).
 	/// They are scattered without shadowing: the volumetric pass has no per-light shadow data,
 	/// so a point light lights the fog around it but does not cast shafts through geometry.
+	/// Local (spot) light shadows: one depth slice per light, indexed by LightData::CA.z.
+	void*  localShadowSRV = nullptr;
+	/// World -> shadow UV/depth per slice (the light's view-projection with the NDC->UV remap
+	/// folded in, so the shader can use the result directly as a texture coordinate).
+	Mat4   localShadowVP[4] = { Mat4(1.0f), Mat4(1.0f), Mat4(1.0f), Mat4(1.0f) };
 	/// Tileable 3D noise for the medium's density modulation (owned by the subsystem).
 	void*  noiseSRV = nullptr;
 	LightConstants lights = {};

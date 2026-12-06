@@ -1,4 +1,4 @@
-#include <Engine/Core/Core.hpp>
+﻿#include <Engine/Core/Core.hpp>
 #include <Engine/Core/Log.hpp>
 #include <Engine/Core/Extension.hpp>
 #include <Engine/Core/Crash.h>
@@ -364,7 +364,7 @@ float4 main(PSIn i) : SV_TARGET {
 	}
 	// State the DebugUI edits; applied to the light and its marker every frame.
 	bool testLightEnabled = true;
-	bool testLightSpot = false;
+	bool testLightSpot = true; // a spot by default: its cone has a shadow map
 	bool testLightOrbit = true;
 	Vec3 testLightPos = Vec3(20.0f, -16.0f, 24.0f);
 	F32  testLightIntensity = 12.0f;
@@ -1175,9 +1175,6 @@ HALT
 					vc.froxelBlurRadius = (UInt32)(blurRadius + 0.5f);
 					changed = true;
 				}
-				// Jittered injection: trades static grid structure for per-frame noise the
-				// temporal accumulation averages away.
-				changed |= debugUI.sliderFloat("Fog Froxel Jitter", &vc.froxelJitter, 0.0f, 1.0f);
 			}
 			changed |= debugUI.sliderFloat("Fog Density", &vc.density, 0.0f, 0.2f);
 			changed |= debugUI.sliderFloat("Fog Height Scale", &vc.heightScale, 1.0f, 60.0f);
@@ -1210,9 +1207,9 @@ HALT
 			changed |= debugUI.sliderFloat("Fog Noise Speed", &vc.noiseSpeed, 0.0f, 2.0f);
 			// Debug views: 0 = lit scene, 1 = in-scattering, 2 = transmittance, 3 = both.
 			{
-				static const char* kFogDebugNames[] = { "Off", "In-Scattering", "Transmittance", "Both" };
-				if (debugUI.button(fmt::format("Fog Debug View: {}", kFogDebugNames[vc.debugMode % 4]).c_str())) {
-					vc.debugMode = (vc.debugMode + 1) % 4;
+				static const char* kFogDebugNames[] = { "Off", "In-Scattering", "Transmittance", "Both", "Spot Shadow" };
+				if (debugUI.button(fmt::format("Fog Debug View: {}", kFogDebugNames[vc.debugMode % 5]).c_str())) {
+					vc.debugMode = (vc.debugMode + 1) % 5;
 					changed = true;
 				}
 			}

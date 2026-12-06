@@ -190,6 +190,69 @@ RenderPipeline::RenderPipeline(Jobs::JobExecutor& executor, const RenderPipeline
 			frame.shadowFov, frame.shadowAspect, frame.shadowNear, frame.shadowFar);
 		renderer.clearShadowCascades(shadow);
 
+		// ---- local (spot) light shadows ----
+		// One depth slice per spot light, rendered before anything samples them. The slice
+		// index is written into the light data, so the volumetric pass and the shading agree
+		// on which map belongs to which light.
+		const UInt32 localSlices = renderer.assignLocalShadowSlices(shadow.localShadowSlices());
+		if (localSlices > 0) {
+			LightConstants lights;
+			UInt32 lightCount = 0;
+			renderer.getActiveLights(lights, lightCount);
+
+			// NDC -> texture UV: x, y map to [0,1] with y flipped (the texture's V grows
+			// downwards); z stays in [0,1] as D3D's depth already does.
+			Mat4 bias(1.0f);
+			bias[0][0] = 0.5f; bias[3][0] = 0.5f;
+			bias[1][1] = -0.5f; bias[3][1] = 0.5f;
+
+			renderer.clearLocalShadows(shadow);
+			for (UInt32 slice = 0; slice < localSlices; ++slice) {
+				const LightData* ld = nullptr;
+				for (UInt32 i = 0; i < lightCount; ++i) {
+					if ((UInt32)lights.lights[i].CA.z == slice) { ld = &lights.lights[i]; break; }
+				}
+				if (!ld) continue;
+
+				const Vec3 pos = Vec3(ld->PR);
+				// LightDesc::dir points *towards* the light (the shaders use -dir as the cone's
+				// axis), so the shadow camera has to look along -dir. Getting this backwards
+				// covers the opposite half-space: the cone then contains no geometry and the
+				// map reads as "fully lit".
+				const Vec3 axis = -glm::normalize(Vec3(ld->DT));
+				const F32 farPlane = std::max(ld->PR.w, 1.0f);
+				// The cone's outer half-angle (LightData stores it as a cosine).
+				const F32 halfAngle = std::clamp(std::acos(std::clamp(ld->CA.y, -1.0f, 1.0f)), 0.05f, 1.35f);
+				const F32 fov = std::clamp(halfAngle * 2.0f, 0.1f, 2.7f);
+				const Vec3 up = std::abs(axis.y) > 0.99f ? Vec3(0.0f, 0.0f, 1.0f) : Vec3(0.0f, 1.0f, 0.0f);
+				const Mat4 view = glm::lookAtLH(pos, pos + axis, up);
+				Mat4 proj(0.0f);
+				const F32 f = 1.0f / std::tan(fov * 0.5f);
+				proj[0][0] = f;
+				proj[1][1] = f;
+				proj[2][2] = farPlane / (farPlane - 0.1f);
+				proj[2][3] = -(farPlane * 0.1f) / (farPlane - 0.1f);
+				proj[3][2] = 1.0f;
+				const Mat4 rasterVP = proj * view;
+				renderer.setLocalShadowViewProj(slice, bias * rasterVP);
+				for (const SceneDraw& draw : frame.sceneDraws) {
+					switch (draw.kind) {
+					case SceneDraw::Kind::Single:
+						renderer.renderLocalShadowPass(shadow, slice, rasterVP, draw.mesh, draw.transform.computeWorldMatrix());
+						break;
+					case SceneDraw::Kind::Instanced:
+						for (const Mat4& world : draw.matrices)
+							renderer.renderLocalShadowPass(shadow, slice, rasterVP, draw.mesh, world);
+						break;
+					default:
+						// Indirect lists are built against the camera frustum; skipping them
+						// keeps a caster from disappearing out of a light's view.
+						break;
+					}
+				}
+			}
+		}
+
 		// The shadow pass walks the same geometry list as the colour pass, so a
 		// mesh can never be visible but unshadowed.
 		for (const SceneDraw& draw : frame.sceneDraws) {
@@ -553,6 +616,12 @@ RenderPipeline::RenderPipeline(Jobs::JobExecutor& executor, const RenderPipeline
 		// Local lights: the fog scatters them with the same descriptors the shading uses, so a
 		// lamp's halo sits exactly on the geometry it lights.
 		renderer.getActiveLights(in.lights, in.lightCount);
+		// Spot light shadows: the same slices and matrices the shading uses, so a halo is cut
+		// exactly where the geometry's light is.
+		if (c->shadow) {
+			in.localShadowSRV = c->shadow->getLocalSRV();
+			for (int i = 0; i < 4; ++i) in.localShadowVP[i] = renderer.localShadowViewProj((UInt32)i);
+		}
 
 		const Result<void, CoreError> result = c->volumetric->render(in);
 		if (result.isErr()) return result.error();

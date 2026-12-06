@@ -42,6 +42,7 @@ float4 main(PSIn i) : SV_TARGET {
         // Debug views (VolumetricConfig::debugMode): replace the image with the medium's own
         // terms and skip the tone curve, so they can be read as linear values.
         if (g_FogParams.y > 0.5) {
+            if (g_FogParams.y > 3.5) return float4(fog.rgb, 1.0);              // spot shadow term
             if (g_FogParams.y < 1.5) return float4(fog.rgb, 1.0);              // in-scattering
             if (g_FogParams.y < 2.5) return float4(fog.a, fog.a, fog.a, 1.0);  // transmittance
             return float4(fog.rgb * 0.5 + fog.a, 1.0);                         // both, tinted

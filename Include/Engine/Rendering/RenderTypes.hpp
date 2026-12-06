@@ -271,10 +271,6 @@ struct VolumetricConfig {
 	/// Separable 3D blur radius (in froxels) applied to the volume after injection: 0 skips
 	/// it, 1-3 smooths the grid's quantisation so low slice counts stop banding.
 	UInt32 froxelBlurRadius = 1;
-	/// Jitter each froxel's evaluation point inside its own cell (and its slice), changing per
-	/// frame. The structured grid turns into noise, which the temporal accumulation averages
-	/// away - the cheapest way to make a low slice count look smooth. 0 disables it.
-	F32   froxelJitter = 1.0f;
 
 	// ---- local light shadows -------------------------------------------------------
 	/**
@@ -360,6 +356,10 @@ struct alignas(16) FrameConstants {
 	/// at half brightness or more), y/z/w reserved. Appended at the end like the fields
 	/// above.
 	Vec4 lightParams = Vec4(0.0f);
+	/// Local (spot) light shadow matrices: world -> that light's shadow clip, one per slice.
+	/// A light's slice index is packed in LightData::CA.z (-1 = no shadow). Appended at the
+	/// end so shaders that do not read them keep working unchanged.
+	Mat4 localShadowVP[4] = { Mat4(1.0f), Mat4(1.0f), Mat4(1.0f), Mat4(1.0f) };
 };
 
 /// @brief Single light data in the light constant buffer.
