@@ -226,35 +226,30 @@ RenderPipeline::RenderPipeline(Jobs::JobExecutor& executor, const RenderPipeline
 				// The cone's outer half-angle (LightData stores it as a cosine).
 				const F32 halfAngle = std::clamp(std::acos(std::clamp(ld->CA.y, -1.0f, 1.0f)), 0.05f, 1.35f);
 				const F32 fov = std::clamp(halfAngle * 2.0f, 0.1f, 2.7f);
-				const Mat4 rasterVP = makeSpotShadowViewProj(pos, axis, farPlane, fov);
-				const Mat4 sampleVP = makeShadowBiasMatrix() * rasterVP;
-				renderer.setLocalShadowViewProj(slice, sampleVP);
-				// The light's own position must land in the middle of the map at depth ~0; if it
-				// does not, the matrix and the draws disagree (wrong cone axis, far plane or
-				// bias), which is exactly the kind of bug the debug view shows as "all lit".
-				if (frame.cameraPos == frame.cameraPos) { // always true; kept for a single log per frame
-					static bool loggedLocalShadow = false;
-					if (!loggedLocalShadow) {
-						loggedLocalShadow = true;
-						const Vec4 c = sampleVP * Vec4(pos, 1.0f);
-						EInfo("LocalShadow[{}]: pos=({:.1f},{:.1f},{:.1f}) axis=({:.2f},{:.2f},{:.2f}) fov={:.1f} far={:.1f} -> uv=({:.2f},{:.2f}) z={:.3f}",
-							slice, pos.x, pos.y, pos.z, axis.x, axis.y, axis.z,
-							glm::degrees(fov), farPlane, c.x, c.y, c.z);
-					}
-				}
-				for (const SceneDraw& draw : frame.sceneDraws) {
-					switch (draw.kind) {
-					case SceneDraw::Kind::Single:
-						renderer.renderLocalShadowPass(shadow, slice, rasterVP, draw.mesh, draw.transform.computeWorldMatrix());
-						break;
-					case SceneDraw::Kind::Instanced:
-						for (const Mat4& world : draw.matrices)
-							renderer.renderLocalShadowPass(shadow, slice, rasterVP, draw.mesh, world);
-						break;
-					default:
-						// Indirect lists are built against the camera frustum; skipping them
-						// keeps a caster from disappearing out of a light's view.
-						break;
+				const UInt32 faces = ld->CA.w >= 1.5f ? 6u : 1u;
+				// One map for a spot light, six faces for a point light: each face gets its own
+				// slice and its own matrix, and the shader picks the face by the dominant axis
+				// of (sample - light position).
+				for (UInt32 face = 0; face < faces; ++face) {
+					const Mat4 rasterVP = faces > 1u
+						? makePointShadowViewProj(pos, face, farPlane)
+						: makeSpotShadowViewProj(pos, axis, farPlane, fov);
+					const Mat4 sampleVP = makeShadowBiasMatrix() * rasterVP;
+					renderer.setLocalShadowViewProj(slice + face, sampleVP);
+					for (const SceneDraw& draw : frame.sceneDraws) {
+						switch (draw.kind) {
+						case SceneDraw::Kind::Single:
+							renderer.renderLocalShadowPass(shadow, slice + face, rasterVP, draw.mesh, draw.transform.computeWorldMatrix());
+							break;
+						case SceneDraw::Kind::Instanced:
+							for (const Mat4& world : draw.matrices)
+								renderer.renderLocalShadowPass(shadow, slice + face, rasterVP, draw.mesh, world);
+							break;
+						default:
+							// Indirect lists are built against the camera frustum; skipping them
+							// keeps a caster from disappearing out of a light's view.
+							break;
+						}
 					}
 				}
 			}

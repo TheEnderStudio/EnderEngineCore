@@ -79,7 +79,7 @@ cbuffer VolCB : register(b0)
     float4   g_Lights[4 * 8];
     float4   g_LocalShadow;   // x = enabled, y = steps
     float4   g_NoiseParams;   // x = strength, y = scale, z = time
-    float4x4 g_LocalShadowVP[4]; // world -> that light's shadow UV/depth (LightData::CA.z)
+    float4x4 g_LocalShadowVP[12]; // world -> that light's shadow UV/depth (LightData::CA.z + face)
 };
 
 
@@ -146,11 +146,26 @@ float SliceDistance(float sliceIndex, float nearDist, float farDist, float slice
 
 // Spot light occlusion: project the sample into the light's slice and compare. The slice index
 // comes from LightData::CA.z (-1 when the light has no shadow map).
-float LocalLightShadow(float3 p, float sliceIndex)
+// Spot light occlusion: project the sample into the light's slice and compare.
+//
+// lightPos/faces describe a point light, whose six cube faces occupy consecutive slices: the
+// face is chosen by the dominant axis of (sample - light), the same rule the CPU side uses when
+// it renders them (pointShadowFace() in LightShadowMath.hpp). faces = 1 is a spot light.
+float LocalLightShadow(float3 p, float sliceIndex, float3 lightPos, float faces)
 {
     if (sliceIndex < 0.0) return 1.0;
-    const uint slice = (uint)sliceIndex;
-    if (slice >= 4u) return 1.0;
+    uint slice = (uint)sliceIndex;
+    if (faces > 1.5)
+    {
+        const float3 d = p - lightPos;
+        const float3 a = abs(d);
+        uint face = 0u;
+        if (a.x >= a.y && a.x >= a.z) face = d.x > 0.0 ? 0u : 1u;
+        else if (a.y >= a.z)          face = d.y > 0.0 ? 2u : 3u;
+        else                          face = d.z > 0.0 ? 4u : 5u;
+        slice += face;
+    }
+    if (slice >= 12u) return 1.0;
     float4 sc = mul(g_LocalShadowVP[slice], float4(p, 1.0));
     sc.xyz /= max(sc.w, 1e-6);
     if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z < 0.0 || sc.z > 1.0) return 1.0;
@@ -216,7 +231,7 @@ float3 LocalLightScattering(float3 p, float3 rayDir, float g)
             const float ca = dot(normalize(-DT.xyz), -Ldir);
             att *= saturate((ca - CA.y) / max(CA.x - CA.y, 1e-3));
         }
-        att *= LightScreenVisibility(p, PR.xyz) * LocalLightShadow(p, CA.z);
+        att *= LightScreenVisibility(p, PR.xyz) * LocalLightShadow(p, CA.z, PR.xyz, CA.w);
         sum += CI.rgb * (CI.a * att) * HGPhase(dot(rayDir, Ldir), g);
     }
     return sum;
@@ -278,7 +293,7 @@ void main(uint3 DTid : SV_DispatchThreadID)
         {
             const float4 dbgCA = g_Lights[i * 4 + 3];
             if (dbgCA.z < 0.0) continue;
-            vis = LocalLightShadow(p, dbgCA.z);
+            vis = LocalLightShadow(p, dbgCA.z, g_Lights[i * 4 + 2].xyz, dbgCA.w);
             break;
         }
         g_Volume[DTid] = float4(vis, vis, vis, 1.0);

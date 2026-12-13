@@ -276,7 +276,7 @@ cbuffer Frame : register(b0)
     float4   g_ShadowParams;    // x = PCF radius, y = cascade blend, z/w = depth bias base/slope
     float4   g_ContactParams;   // x = normal offset, y = contact length, z = strength, w = fade distance
     float4   g_LightParams;     // x = diffuse wrap (0 = Lambert, 1 = half-Lambert), y = shadow debug view
-float4x4 g_LocalShadowVP[4]; // world -> that spot light's shadow UV/depth
+float4x4 g_LocalShadowVP[12]; // world -> that light's shadow UV/depth (CA.z + face)
 };
 
 // Diffuse irradiance of the analytic sky (the same closed form the mesh shader and
@@ -567,11 +567,23 @@ float SampleShadow(float3 wp, float3 N, float3 Ldir)
 // Spot light occlusion: project the shaded point into the light's slice and compare. The
 // volumetric fog uses the same map and the same matrix, so the light's halo and the lit
 // surface stop at the same silhouettes.
-float LocalLightShadow(float3 wp, float sliceIndex)
+float LocalLightShadow(float3 wp, float sliceIndex, float3 lightPos, float faces)
 {
     if (sliceIndex < 0.0) return 1.0;
-    const uint slice = (uint)sliceIndex;
-    if (slice >= 4u) return 1.0;
+    uint slice = (uint)sliceIndex;
+    // A point light's six cube faces sit in consecutive slices; pick one by the dominant axis
+    // of (sample - light), the same rule the renderer used to fill them.
+    if (faces > 1.5)
+    {
+        const float3 d = wp - lightPos;
+        const float3 a = abs(d);
+        uint face = 0u;
+        if (a.x >= a.y && a.x >= a.z) face = d.x > 0.0 ? 0u : 1u;
+        else if (a.y >= a.z)          face = d.y > 0.0 ? 2u : 3u;
+        else                          face = d.z > 0.0 ? 4u : 5u;
+        slice += face;
+    }
+    if (slice >= 12u) return 1.0;
     float4 sc = mul(g_LocalShadowVP[slice], float4(wp, 1.0));
     sc.xyz /= max(sc.w, 1e-6);
     if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z < 0.0 || sc.z > 1.0) return 1.0;
@@ -631,7 +643,7 @@ float3 DoLight(float3 wp, float3 N, float3 V, float3 bc, float m, float r, float
         float3 spec = DirectSpecular(N, V, Ldir, F0, r) * saturate(dot(N, Ldir));
         float shadow = 1.0;
         if (lt < 0.5) shadow = SampleShadow(wp, N, Ldir);
-        else if (lt > 1.5) shadow = LocalLightShadow(wp, L.CA.z); // spot: its own shadow slice
+		else shadow = LocalLightShadow(wp, L.CA.z, L.PR.xyz, L.CA.w); // spot: 1 slice, point: 6 (cube)
         col += (diff * NdotL + spec) * lc * intensity * att * shadow;
     }
     return col;
@@ -1208,7 +1220,7 @@ struct RenderSubsystem::RenderBackend {
 		fc.lightParams = Vec4(diffuseWrap, (F32)shadowDebug, 0.0f, 0.0f);
 	// Spot light shadow matrices: the shading path uses the same ones the volumetric pass
 	// samples with, so a light's lit surface and its fog halo stop at the same silhouettes.
-	for (int i = 0; i < 4; ++i) fc.localShadowVP[i] = localShadowVP[i];
+	for (int i = 0; i < kLocalShadowMatrixCount; ++i) fc.localShadowVP[i] = localShadowVP[i];
 	}
 
 	/// @brief View-projection that maps a direction onto cube face @p face.
@@ -1250,7 +1262,7 @@ struct RenderSubsystem::RenderBackend {
 	Vec4 ambient = Vec4(0.30f, 0.30f, 0.35f, 1.0f);
 	LightConstants lcBuf;
 	/// Local light shadow matrices, uploaded with the frame constants.
-	Mat4 localShadowVP[4] = { Mat4(1.0f), Mat4(1.0f), Mat4(1.0f), Mat4(1.0f) };
+	Mat4 localShadowVP[kLocalShadowMatrixCount] = {};
 	/// The spot light shadow array, bound to the material SRB by bindShadow().
 	D::ITextureView* localShadowSRV = nullptr;
 	Vector<LightHandle> activeLights;
@@ -3103,21 +3115,28 @@ void RenderSubsystem::clearShadowCascades(ShadowSubsystem& sh) {
 UInt32 RenderSubsystem::assignLocalShadowSlices(UInt32 maxSlices) {
 	auto& b = *m_backend;
 	if (!b.ok) return 0;
-	// Clear every slot first, then hand slices to the spot lights that fit. The clear has to
-	// happen *before* the assignment: clearing from the slice *count* afterwards used to wipe
-	// the entries that had just been given a slice (the sun sits at index 0, so a single spot
-	// at index 1 was cleared right after being assigned) - and a light without a slice renders
-	// nothing, which reads as "fully lit".
-	for (size_t i = 0; i < MaxLights; ++i) b.lcBuf.lights[i].CA.z = -1.0f;
+	// Clear every slot first, then hand slices to the lights that fit. The clear has to happen
+	// *before* the assignment: clearing from the slice *count* afterwards used to wipe entries
+	// that had just been given a slice (the sun sits at index 0, so a single spot at index 1
+	// was cleared right after being assigned) - and a light without a slice renders nothing,
+	// which reads as "fully lit".
+	for (size_t i = 0; i < MaxLights; ++i) {
+		b.lcBuf.lights[i].CA.z = -1.0f;
+		b.lcBuf.lights[i].CA.w = 0.0f;
+	}
 
 	UInt32 slice = 0;
-	for (size_t i = 0; i < b.activeLights.size() && i < MaxLights && slice < maxSlices; ++i) {
+	for (size_t i = 0; i < b.activeLights.size() && i < MaxLights; ++i) {
 		auto& lc = b.lcBuf.lights[i];
-		// Spot lights only: a point light needs a cube (six slices) and is not covered yet.
-		if ((LightType)(UInt8)lc.DT.w != LightType::Spot) continue;
-		lc.CA.z = (F32)slice;
-		b.localShadowVP[slice] = Mat4(1.0f);
-		++slice;
+		const LightType type = (LightType)(UInt8)lc.DT.w;
+		// A spot light needs one slice, a point light six (a cube). A light that does not fit
+		// in what is left loses its shadow rather than sharing a map.
+		const UInt32 needed = type == LightType::Spot ? 1u : (type == LightType::Point ? 6u : 0u);
+		if (needed == 0u || slice + needed > maxSlices) continue;
+		lc.CA.z = (F32)slice;          // first slice
+		lc.CA.w = (F32)needed;         // faces: 1 = single map, 6 = cube
+		for (UInt32 f = 0; f < needed; ++f) b.localShadowVP[slice + f] = Mat4(1.0f);
+		slice += needed;
 	}
 	return slice;
 }
@@ -3128,12 +3147,12 @@ void RenderSubsystem::setLocalShadowSRV(void* srv) {
 
 void RenderSubsystem::setLocalShadowViewProj(UInt32 slice, const Mat4& worldToUV) {
 	auto& b = *m_backend;
-	if (slice < 4) b.localShadowVP[slice] = worldToUV;
+	if (slice < kLocalShadowMatrixCount) b.localShadowVP[slice] = worldToUV;
 }
 
 Mat4 RenderSubsystem::localShadowViewProj(UInt32 slice) const {
 	auto& b = *m_backend;
-	return slice < 4 ? b.localShadowVP[slice] : Mat4(1.0f);
+	return slice < kLocalShadowMatrixCount ? b.localShadowVP[slice] : Mat4(1.0f);
 }
 
 void RenderSubsystem::clearLocalShadows(ShadowSubsystem& sh) {

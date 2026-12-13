@@ -322,6 +322,10 @@ struct ModelLoadResult { Vector<MeshHandle> meshes; Vector<MaterialHandle> mater
 static constexpr UInt32 MaxLights = 8;
 
 /// @brief Per-frame constant buffer (view-projection, camera position, ambient light).
+/// Slices in the local light shadow array, and the matching matrix slots. A spot light uses
+/// one, a point light six (a cube).
+static constexpr UInt32 kLocalShadowMatrixCount = 12;
+
 struct alignas(16) FrameConstants {
 	Mat4 viewProj;
 	Vec4 cameraPos; Vec4 ambient;
@@ -359,8 +363,9 @@ struct alignas(16) FrameConstants {
 	/// Local (spot) light shadow matrices: world -> that light's shadow clip, one per slice.
 	/// A light's slice index is packed in LightData::CA.z (-1 = no shadow). Appended at the
 	/// end so shaders that do not read them keep working unchanged.
-	Mat4 localShadowVP[4] = { Mat4(1.0f), Mat4(1.0f), Mat4(1.0f), Mat4(1.0f) };
+	Mat4 localShadowVP[kLocalShadowMatrixCount] = {};
 };
+
 
 /// @brief Single light data in the light constant buffer.
 struct alignas(16) LightData {

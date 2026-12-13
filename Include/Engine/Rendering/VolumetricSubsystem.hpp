@@ -43,7 +43,7 @@ struct VolumetricInput {
 	void*  localShadowSRV = nullptr;
 	/// World -> shadow UV/depth per slice (the light's view-projection with the NDC->UV remap
 	/// folded in, so the shader can use the result directly as a texture coordinate).
-	Mat4   localShadowVP[4] = { Mat4(1.0f), Mat4(1.0f), Mat4(1.0f), Mat4(1.0f) };
+	Mat4   localShadowVP[kLocalShadowMatrixCount] = {};
 	/// Tileable 3D noise for the medium's density modulation (owned by the subsystem).
 	void*  noiseSRV = nullptr;
 	LightConstants lights = {};

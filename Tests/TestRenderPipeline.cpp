@@ -408,3 +408,29 @@ TEST(RenderPipelineTest, SpotShadowMatrixMapsTheLightToTheMapCentre) {
 	const Vec2 offCone = project(sideways);
 	EXPECT_TRUE(offCone.x < 0.0f || offCone.x > 1.0f || offCone.y < 0.0f || offCone.y > 1.0f);
 }
+// The point light cube has to agree with itself: the face the CPU renders a direction into must
+// be the face the shader picks for the same direction, and the sample must land in that face's
+// middle. A mismatch shows up as a shadow that is offset by a whole face.
+TEST(RenderPipelineTest, PointShadowCubeFacesAgreeWithTheSelection) {
+	const Vec3 pos(0.0f, 5.0f, 0.0f);
+	const F32 farPlane = 30.0f;
+	for (UInt32 face = 0; face < 6u; ++face) {
+		// A direction inside this face: the face's own axis.
+		const Vec3 dirs[6] = {
+			Vec3(1, 0, 0), Vec3(-1, 0, 0),
+			Vec3(0, 1, 0), Vec3(0, -1, 0),
+			Vec3(0, 0, 1), Vec3(0, 0, -1),
+		};
+		const Vec3 sample = pos + dirs[face] * 5.0f;
+
+		// The selection rule must return this face.
+		EXPECT_EQ(pointShadowFace(sample - pos), face);
+
+		// And the face's matrix must map it to the centre of the map.
+		const Mat4 vp = makePointShadowViewProj(pos, face, farPlane);
+		const Vec4 c = vp * Vec4(sample, 1.0f);
+		EXPECT_GT(c.w, 0.0f);
+		EXPECT_NEAR(c.x / c.w, 0.0f, 0.02f);
+		EXPECT_NEAR(c.y / c.w, 0.0f, 0.02f);
+	}
+}

@@ -15,7 +15,9 @@ EE_NAMESPACE_RENDERING_BEGIN
 
 /// One depth slice per local light; four is enough for the Demo's lights and keeps the array
 /// small. A point light would take six slices of its own (cube), which is the next step.
-constexpr UInt32 kLocalShadowSlices = 4;
+// Slices are shared between the local lights: a spot light takes one, a point light takes six
+// (a cube). Twelve leaves room for two point lights plus spots, at 1024^2 * 2 bytes per slice.
+constexpr UInt32 kLocalShadowSlices = 12;
 constexpr UInt32 kLocalShadowRes = 1024;
 
 struct ShadowSubsystem::Impl {
@@ -28,7 +30,7 @@ struct ShadowSubsystem::Impl {
 	D::RefCntAutoPtr<D::ITexture> localTex;
 	D::RefCntAutoPtr<D::ITextureView> localSRV;
 	D::RefCntAutoPtr<D::ITextureView> localDSVs[kLocalShadowSlices];
-	Mat4 localVP[kLocalShadowSlices] = { Mat4(1.0f), Mat4(1.0f), Mat4(1.0f), Mat4(1.0f) };
+	Mat4 localVP[kLocalShadowSlices] = {};
 	Diligent::ShadowMapAttribs shadowAttribs;
 	/// Cascade transforms as handed to the shader: the manager's, with the optional
 	/// light-space depth extension already applied (see distribute()).
