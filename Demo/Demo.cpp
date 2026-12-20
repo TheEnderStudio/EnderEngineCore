@@ -29,6 +29,7 @@
 #include <Engine/PostProcess/TemporalAASubsystem.hpp>
 #include <Engine/PostProcess/PostFXShared.hpp>
 #include <Engine/PostProcess/SsaoSubsystem.hpp>
+#include <Engine/PostProcess/PostFXChain.hpp>
 
 #include <HelloWorld/HelloWorldExt.hpp>
 #include <EngineExt/AdaptiveMusic.hpp>
@@ -388,6 +389,7 @@ float4 main(PSIn i) : SV_TARGET {
 PostProcess::TemporalAASubsystem taa;
 	PostProcess::PostFXShared postFX; // shared by TAA and SSAO
 	PostProcess::SsaoSubsystem ssao;
+	PostProcess::PostFXChain postChain;
 	shadow.attachToRenderer(&renderer);
 	shadow.setConfig(ShadowConfig{ .enabled = true, .resolution = 8192, .numCascades = 4, .partitioning = 0.95f });
 	shadow.initialize();
@@ -410,6 +412,10 @@ taa.initialize();
 	ssao.setStrength(1.0f);
 	ssao.setRadius(1.0f);
 	ssao.initialize();
+	postChain.setRenderer(&renderer);
+	postChain.setTAA(&taa);
+	postChain.setSsao(&ssao);
+	postChain.setPostProcess(&postProcess);
 
 	// --- Compute ---
 	ComputeSubsystem compute;
@@ -569,6 +575,7 @@ taa.initialize();
 		rpContext.volumetric = &volumetric;
 	rpContext.taa = &taa;
 	rpContext.ssao = &ssao;
+	rpContext.postChain = &postChain;
 		rpContext.postProcess = &postProcess;
 		rpContext.ui = &ui;
 		rpContext.debugUI = &debugUI;

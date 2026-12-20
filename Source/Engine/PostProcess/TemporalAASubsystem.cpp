@@ -236,6 +236,8 @@ TemporalAASubsystem::~TemporalAASubsystem() = default;
 void TemporalAASubsystem::attachToRenderer(RenderSubsystem* r) { m_impl->renderer = r; }
 void TemporalAASubsystem::setPostFX(PostFXShared* shared) { m_impl->shared = shared; }
 PostFXShared* TemporalAASubsystem::postFX() const { return m_impl->shared; }
+void* TemporalAASubsystem::motionVectorSRV() const { return m_impl->motionSRV.RawPtr(); }
+void TemporalAASubsystem::prepare(UInt32 width, UInt32 height) { m_impl->ensureTargets(width, height); }
 
 void TemporalAASubsystem::setEnabled(bool enable) {
 	auto& p = *m_impl;
@@ -342,22 +344,9 @@ void* TemporalAASubsystem::render(const TemporalAAInput& in) {
 		ctx->DispatchCompute(da);
 	}
 
-	// 2) the shared DiligentFX context: depth + both cameras (see PostFXShared::beginFrame).
+	// 2) the shared PostFX context was already fed this frame (PostFXShared::beginFrame in the
+	// pipeline), so the resolve can run directly.
 	if (!p.shared) return in.colorSRV;
-	{
-		PostFXShared::FrameData fd{};
-		fd.depthSRV = in.depthSRV;
-		fd.motionSRV = p.motionSRV.RawPtr();
-		fd.view = in.view; fd.proj = in.proj;
-		fd.prevView = p.prevView; fd.prevProj = p.prevProj;
-		fd.cameraPos = in.cameraPos;
-		fd.jitterNDC = p.jitterNDC;
-		fd.prevJitterNDC = p.prevJitterNDC;
-		fd.width = in.width; fd.height = in.height;
-		fd.frameIndex = in.frameIndex;
-		fd.hasHistory = p.hasPrevCamera;
-		p.shared->beginFrame(fd);
-	}
 
 	// 3) the resolve itself
 	p.taa->PrepareResources(dev, ctx, static_cast<D::PostFXContext*>(p.shared->raw()),

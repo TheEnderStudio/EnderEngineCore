@@ -591,6 +591,8 @@ void PostProcessSubsystem::setDeltaTime(F32 dt) {
 }
 
 void PostProcessSubsystem::resetAutoExposure() { m_impl->expoHasHistory = false; }
+void PostProcessSubsystem::setDebugView(PostDebugView view) { m_impl->fogDebugMode = (UInt32)view; }
+
 void PostProcessSubsystem::setSsaoNormalSRV(void* srv) { m_impl->ssaoNormalSRV = static_cast<D::ITextureView*>(srv); }
 
 void PostProcessSubsystem::setSsaoInput(void* aoSRV, F32 strength) {

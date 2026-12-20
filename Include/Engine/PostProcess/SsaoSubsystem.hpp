@@ -14,6 +14,8 @@ class PostFXShared;
 /// @brief Per-frame input of the SSAO pass.
 struct SsaoInput {
 	void*  depthSRV = nullptr;   ///< Single-sample scene depth (this frame).
+	/// World-space normals for this frame, from the chain's shared DepthNormalPass.
+	void*  normalSRV = nullptr;
 	Mat4   viewProjInv = Mat4(1.0f); ///< Inverse of the (jittered) projection the depth came from.
 	Vec3   cameraPos = Vec3(0.0f);
 	UInt32 width = 0;
@@ -61,8 +63,6 @@ public:
 	void* render(const SsaoInput& in);
 
 	EE_NODISCARD F32 lastRenderMs() const;
-	/// @brief The reconstructed world normals (for the debug view). Null until the first frame.
-	EE_NODISCARD void* debugNormalsSRV() const;
 
 protected:
 	Result<void, CoreError> onInitialize() override;

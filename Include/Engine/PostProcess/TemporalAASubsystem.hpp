@@ -49,6 +49,11 @@ public:
 	/// @brief The shared DiligentFX context (owned by the post-process module, shared with SSAO).
 	void setPostFX(PostFXShared* shared);
 	EE_NODISCARD PostFXShared* postFX() const;
+	/// @brief This frame's NDC motion vectors (the shared context's PostFXContext reads them).
+	EE_NODISCARD void* motionVectorSRV() const;
+	/// @brief Sizes the per-frame targets (the motion vector texture) before the frame uses them.
+	/// Must run before the shared context's beginFrame, which requires the motion vectors.
+	void prepare(UInt32 width, UInt32 height);
 
 	void setEnabled(bool enable);
 	EE_NODISCARD bool enabled() const;

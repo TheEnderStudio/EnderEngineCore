@@ -74,7 +74,9 @@ public:
 	/// @brief Ambients occlusion from the SSAO pass; strength 0 (or a null SRV) disables it.
 	void setSsaoInput(void* aoSRV, F32 strength);
 	/// @brief The reconstructed normals, only consumed by the SSAO debug view.
-	void setSsaoNormalSRV(void* srv);
+	void setSsaoNormalSRV(void* srv);
+	/// @brief Which debug view replaces the lit image (PostDebugView).
+	void setDebugView(PostDebugView view);
 
 	/// @param debugMode 0 composites the fog normally; 1..3 replace the image with the
 	///                  medium's own terms (in-scattering / transmittance / both).

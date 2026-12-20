@@ -52,6 +52,21 @@ struct AutoExposureConfig {
 	/// Frame time used by the adaptation; the caller updates it through setDeltaTime().
 	F32  deltaTime = 1.0f / 60.0f;
 };
+/// @brief Debug view the post-process composites instead of the lit scene.
+///
+/// Owned by the post-process module: the fog's own debug modes (in-scattering, transmittance,
+/// spot shadow) are entries here too, so everything that replaces the final image has one
+/// vocabulary rather than sharing bits of a fog constant.
+enum class PostDebugView : UInt32 {
+	Off = 0,
+	FogInScattering = 1, ///< Volumetric in-scattering only.
+	FogTransmittance = 2,
+	FogBoth = 3,
+	SpotShadow = 4,
+	Ssao = 5,            ///< Raw ambient occlusion (1 = unoccluded).
+	Normals = 6,         ///< Depth-reconstructed world normals.
+};
+
 struct PostProcessConfig {
 	ToneMapConfig toneMap;
 	/// Automatic exposure. Off by default: the manual exposure stays authoritative until it is

@@ -57,6 +57,11 @@ struct PostFXShared::Impl {
 	EnderEngine::Rendering::RenderSubsystem* renderer = nullptr;
 	Uptr<D::PostFXContext> context;
 	bool ready = false;
+	// Previous frame's camera, kept here so callers only hand over the current frame.
+	Mat4 prevView = Mat4(1.0f);
+	Mat4 prevProj = Mat4(1.0f);
+	Vec2 prevJitter = Vec2(0.0f);
+	bool hasPrev = false;
 
 	D::IRenderDevice* device() const {
 		return renderer ? static_cast<D::IRenderDevice*>(renderer->getDevice()) : nullptr;
@@ -105,8 +110,8 @@ void PostFXShared::beginFrame(const FrameData& d) {
 
 	const D::HLSL::CameraAttribs camCurr = makeFxCamera(d.view, d.proj, d.cameraPos, d.jitterNDC,
 		d.width, d.height, d.frameIndex);
-	const D::HLSL::CameraAttribs camPrev = d.hasHistory
-		? makeFxCamera(d.prevView, d.prevProj, d.cameraPos, d.prevJitterNDC, d.width, d.height,
+	const D::HLSL::CameraAttribs camPrev = p.hasPrev
+		? makeFxCamera(p.prevView, p.prevProj, d.cameraPos, p.prevJitter, d.width, d.height,
 			d.frameIndex > 0 ? d.frameIndex - 1 : 0)
 		: camCurr;
 
@@ -120,6 +125,12 @@ void PostFXShared::beginFrame(const FrameData& d) {
 	ca.pCurrCamera = &camCurr;
 	ca.pPrevCamera = &camPrev;
 	p.context->Execute(ca);
+
+	// Remember this frame for the next one's reprojection.
+	p.prevView = d.view;
+	p.prevProj = d.proj;
+	p.prevJitter = d.jitterNDC;
+	p.hasPrev = true;
 }
 
 EE_NAMESPACE_POSTPROCESS_END
