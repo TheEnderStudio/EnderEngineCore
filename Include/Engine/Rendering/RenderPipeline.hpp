@@ -13,6 +13,7 @@
 #include <Engine/Rendering/VolumetricSubsystem.hpp>
 #include <Engine/PostProcess/TemporalAASubsystem.hpp>
 #include <Engine/PostProcess/SsaoSubsystem.hpp>
+#include <Engine/PostProcess/SsrSubsystem.hpp>
 #include <Engine/PostProcess/PostFXChain.hpp>
 #include <Engine/PostProcess/PostProcessSubsystem.hpp>
 #include <Engine/Rendering/DebugUISubsystem.hpp>
@@ -217,6 +218,7 @@ struct RenderPipelineContext {
 	VolumetricSubsystem* volumetric = nullptr;///< Optional: enables the fog pass when set.
 	PostProcess::TemporalAASubsystem* taa = nullptr;       ///< Optional: resolves the HDR image before post.
 	PostProcess::SsaoSubsystem* ssao = nullptr;            ///< Optional: ambient occlusion, raster path.
+	PostProcess::SsrSubsystem* ssr = nullptr;              ///< Optional: screen-space reflections, raster path.
 	PostProcess::PostFXChain* postChain = nullptr;        ///< Optional: orders TAA / SSAO for the frame.
 	PostProcess::PostProcessSubsystem* postProcess = nullptr; ///< Required.
 	UI::UISubsystem* ui = nullptr;            ///< Required.

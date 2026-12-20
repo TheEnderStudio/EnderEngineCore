@@ -29,6 +29,7 @@
 #include <Engine/PostProcess/TemporalAASubsystem.hpp>
 #include <Engine/PostProcess/PostFXShared.hpp>
 #include <Engine/PostProcess/SsaoSubsystem.hpp>
+#include <Engine/PostProcess/SsrSubsystem.hpp>
 #include <Engine/PostProcess/PostFXChain.hpp>
 
 #include <HelloWorld/HelloWorldExt.hpp>
@@ -389,6 +390,7 @@ float4 main(PSIn i) : SV_TARGET {
 PostProcess::TemporalAASubsystem taa;
 	PostProcess::PostFXShared postFX; // shared by TAA and SSAO
 	PostProcess::SsaoSubsystem ssao;
+	PostProcess::SsrSubsystem ssr;
 	PostProcess::PostFXChain postChain;
 	shadow.attachToRenderer(&renderer);
 	shadow.setConfig(ShadowConfig{ .enabled = true, .resolution = 8192, .numCascades = 4, .partitioning = 0.95f });
@@ -412,9 +414,16 @@ taa.initialize();
 	ssao.setStrength(1.0f);
 	ssao.setRadius(1.0f);
 	ssao.initialize();
+	ssr.attachToRenderer(&renderer);
+	ssr.setPostFX(&postFX);
+	ssr.setEnabled(true);
+	ssr.setStrength(0.75f);
+	ssr.setRoughnessThreshold(0.2f);
+	ssr.initialize();
 	postChain.setRenderer(&renderer);
 	postChain.setTAA(&taa);
 	postChain.setSsao(&ssao);
+	postChain.setSsr(&ssr);
 	postChain.setPostProcess(&postProcess);
 
 	// --- Compute ---
@@ -575,6 +584,7 @@ taa.initialize();
 		rpContext.volumetric = &volumetric;
 	rpContext.taa = &taa;
 	rpContext.ssao = &ssao;
+	rpContext.ssr = &ssr;
 	rpContext.postChain = &postChain;
 		rpContext.postProcess = &postProcess;
 		rpContext.ui = &ui;
@@ -1243,9 +1253,9 @@ HALT
 			changed |= debugUI.sliderFloat("Fog Noise Speed", &vc.noiseSpeed, 0.0f, 2.0f);
 			// Debug views: 0 = lit scene, 1 = in-scattering, 2 = transmittance, 3 = both.
 			{
-				static const char* kFogDebugNames[] = { "Off", "In-Scattering", "Transmittance", "Both", "Spot Shadow", "SSAO", "Normals" };
-				if (debugUI.button(fmt::format("Fog Debug View: {}", kFogDebugNames[vc.debugMode % 7]).c_str())) {
-					vc.debugMode = (vc.debugMode + 1) % 7;
+				static const char* kFogDebugNames[] = { "Off", "In-Scattering", "Transmittance", "Both", "Spot Shadow", "SSAO", "Normals", "SSR" };
+				if (debugUI.button(fmt::format("Fog Debug View: {}", kFogDebugNames[vc.debugMode % 8]).c_str())) {
+					vc.debugMode = (vc.debugMode + 1) % 8;
 					changed = true;
 				}
 			}
@@ -1285,6 +1295,17 @@ HALT
 				float sRad = ssao.radius();
 				if (debugUI.sliderFloat("SSAO Radius", &sRad, 0.1f, 5.0f)) ssao.setRadius(sRad);
 				if (debugUI.button("Reset SSAO history")) ssao.resetHistory();
+			}
+			// ---- SSR ----
+			{
+				bool rOn = ssr.enabled();
+				if (debugUI.checkbox("SSR", &rOn)) ssr.setEnabled(rOn);
+				float rStr = ssr.strength();
+				if (debugUI.sliderFloat("SSR Strength", &rStr, 0.0f, 1.0f)) ssr.setStrength(rStr);
+				float rTh = ssr.roughnessThreshold();
+				if (debugUI.sliderFloat("SSR Roughness Threshold", &rTh, 0.0f, 1.0f)) ssr.setRoughnessThreshold(rTh);
+				float rStab = ssr.temporalStability();
+				if (debugUI.sliderFloat("SSR Temporal Stability", &rStab, 0.0f, 1.0f)) ssr.setTemporalStability(rStab);
 			}
 			// ---- auto exposure ----
 			{
@@ -2211,6 +2232,7 @@ HALT
 	denoising.shutdown();
 	meshShader.shutdown();
 	renderer.shutdown();
+	ssr.shutdown();
 	ssao.shutdown();
 	taa.shutdown();
 	postFX.shutdown();

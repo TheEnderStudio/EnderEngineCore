@@ -319,6 +319,8 @@ RenderPipeline::RenderPipeline(Jobs::JobExecutor& executor, const RenderPipeline
 		RenderSubsystem& renderer = *c->renderer;
 
 		renderer.setRenderTarget(c->postProcess->getHDRRTV());
+		// The raster material PSOs write roughness as a second target (SSR's material input).
+		if (c->ssr) { c->ssr->prepare(frame.width, frame.height); renderer.setMaterialRenderTarget(c->ssr->materialRTV()); }
 		renderer.beginFrame();
 
 		if (frame.useMeshShaderScene) {
@@ -343,6 +345,9 @@ RenderPipeline::RenderPipeline(Jobs::JobExecutor& executor, const RenderPipeline
 				}
 			}
 		}
+
+		// The material PSOs are done: restore a single target for billboards, 2D and the mesh-shader grid.
+		renderer.endMaterialTarget();
 
 		// Application-specific raster work, still inside the pass bracket.
 		if (frame.sceneExtras) {
@@ -516,6 +521,8 @@ RenderPipeline::RenderPipeline(Jobs::JobExecutor& executor, const RenderPipeline
 		RenderSubsystem& renderer = *c->renderer;
 
 		renderer.setRenderTarget(c->postProcess->getHDRRTV());
+		// The raster material PSOs write roughness as a second target (SSR's material input).
+		if (c->ssr) { c->ssr->prepare(frame.width, frame.height); renderer.setMaterialRenderTarget(c->ssr->materialRTV()); }
 		renderer.beginFrame();
 
 		void* rtSRV = frame.composeSRV ? frame.composeSRV : renderer.getTextureSRV(frame.rtTex);

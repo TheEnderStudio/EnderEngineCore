@@ -673,8 +673,9 @@ float3 NormalMapped(float3 N, float3 tangent, float handedness, float3 sampledNo
     return normalize(T * sampledNormal.x + B * sampledNormal.y + N * sampledNormal.z);
 }
 
-float4 main(PSIn i) : SV_TARGET
+float4 main(PSIn i, out float4 oMaterial : SV_TARGET1) : SV_TARGET
 {
+    oMaterial = float4(0.0, 0.0, 0.0, 0.0);
     float4 tex = t_BC.Sample(t_BC_sampler, i.UV);
     float3 bc = tex.rgb * g_BaseColor.rgb;
     float  a  = tex.a * g_BaseColor.a;
@@ -711,6 +712,7 @@ float4 main(PSIn i) : SV_TARGET
     float4 orm = t_MR.Sample(t_BC_sampler, i.UV);
     float m  = saturate(g_MetallicRough.x * orm.b);
     float r  = saturate(g_MetallicRough.y * orm.g);
+    oMaterial = float4(r, 0.0, 0.0, 0.0); // SSR roughness, read from channel 0
     // Material occlusion. glTF references it separately (occlusionTexture), but many
     // exporters instead pack it into the metallic-roughness texture's R channel (the ORM
     // convention) - and a material can equally have an MR texture whose R holds something
@@ -1294,6 +1296,7 @@ struct RenderSubsystem::RenderBackend {
 	D::ITextureView* shadowSRV = nullptr;
 	Mat4 shadowMapUVDepth[4]; Vec4 cascadeSplits = Vec4(0);
 	TextureRTV overrideRTV = nullptr;
+	TextureRTV overrideRTV2 = nullptr; ///< optional second scene target (roughness for SSR).
 	TextureDSV overrideDSV = nullptr;
 	static constexpr UInt32 MaxInstances = 1024;
 
@@ -1516,10 +1519,10 @@ struct RenderSubsystem::RenderBackend {
 		{ D::BufferDesc bd; bd.Name = "LightCB"; bd.Size = sizeof(LightConstants); bd.BindFlags = D::BIND_UNIFORM_BUFFER; bd.Usage = D::USAGE_DYNAMIC; bd.CPUAccessFlags = D::CPU_ACCESS_WRITE; device->CreateBuffer(bd, nullptr, &lightCB); memset(&lcBuf, 0, sizeof(lcBuf)); }
 		{ D::BufferDesc bd; bd.Name = "InstCB"; bd.Size = sizeof(Mat4) * MaxInstances; bd.BindFlags = D::BIND_VERTEX_BUFFER; bd.Usage = D::USAGE_DEFAULT; device->CreateBuffer(bd, nullptr, &instanceCB); }
 		// Create PBR PSOs, then fix up shadow vars on all four
-		{ PipelineStateDesc pd; pd.name = "DefPSO"; pd.vs = defVS; pd.ps = defPS; auto r = mkPSO(pd); if (r.isErr()) return r.error(); defPSO = r.value(); }
-		{ PipelineStateDesc pd; pd.name = "WirePSO"; pd.vs = defVS; pd.ps = defPS; pd.rasterizer.fillMode = FillMode::Wireframe; auto r = mkPSO(pd); if (r.isErr()) return r.error(); defPSO_wire = r.value(); }
-		{ PipelineStateDesc pd; pd.name = "InstPSO"; pd.vs = defVS_Inst; pd.ps = defPS; auto r = mkPSO(pd, true); if (r.isErr()) return r.error(); defPSO_Inst = r.value(); }
-		{ PipelineStateDesc pd; pd.name = "InstWirePSO"; pd.vs = defVS_Inst; pd.ps = defPS; pd.rasterizer.fillMode = FillMode::Wireframe; auto r = mkPSO(pd, true); if (r.isErr()) return r.error(); defPSO_Inst_wire = r.value(); }
+		{ PipelineStateDesc pd; pd.name = "DefPSO"; pd.vs = defVS; pd.ps = defPS; auto r = mkPSO(pd, false, false, true); if (r.isErr()) return r.error(); defPSO = r.value(); }
+		{ PipelineStateDesc pd; pd.name = "WirePSO"; pd.vs = defVS; pd.ps = defPS; pd.rasterizer.fillMode = FillMode::Wireframe; auto r = mkPSO(pd, false, false, true); if (r.isErr()) return r.error(); defPSO_wire = r.value(); }
+		{ PipelineStateDesc pd; pd.name = "InstPSO"; pd.vs = defVS_Inst; pd.ps = defPS; auto r = mkPSO(pd, true, false, true); if (r.isErr()) return r.error(); defPSO_Inst = r.value(); }
+		{ PipelineStateDesc pd; pd.name = "InstWirePSO"; pd.vs = defVS_Inst; pd.ps = defPS; pd.rasterizer.fillMode = FillMode::Wireframe; auto r = mkPSO(pd, true, false, true); if (r.isErr()) return r.error(); defPSO_Inst_wire = r.value(); }
 		// G-buffer shaders + PSOs (hybrid ray tracing): MRT albedo + world normal, non-MSAA.
 		{
 			ShaderDesc sd; sd.stage = ShaderStage::Pixel; sd.source = g_PS_GBuffer;
@@ -1539,8 +1542,8 @@ struct RenderSubsystem::RenderBackend {
 			auto* ps = shaders.get(defPS.index, defPS.generation);
 			if (vs && ps) {
 				D::GraphicsPipelineStateCreateInfo ci; ci.PSODesc.Name = "IndirectPSO"; ci.PSODesc.PipelineType = D::PIPELINE_TYPE_GRAPHICS;
-				ci.pVS = vs->shader; ci.pPS = ps->shader; ci.GraphicsPipeline.NumRenderTargets = 1;
-				ci.GraphicsPipeline.RTVFormats[0] = D::TEX_FORMAT_RGBA16_FLOAT; ci.GraphicsPipeline.DSVFormat = D::TEX_FORMAT_D32_FLOAT;
+				ci.pVS = vs->shader; ci.pPS = ps->shader; ci.GraphicsPipeline.NumRenderTargets = (msaaSamples > 1) ? 1 : 2;
+				ci.GraphicsPipeline.RTVFormats[0] = D::TEX_FORMAT_RGBA16_FLOAT; if (msaaSamples <= 1) ci.GraphicsPipeline.RTVFormats[1] = D::TEX_FORMAT_R16_FLOAT; ci.GraphicsPipeline.DSVFormat = D::TEX_FORMAT_D32_FLOAT;
 				ci.GraphicsPipeline.SmplDesc.Count = msaaSamples;
 				ci.GraphicsPipeline.PrimitiveTopology = D::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 				ci.GraphicsPipeline.RasterizerDesc.CullMode = D::CULL_MODE_NONE;
@@ -1916,17 +1919,21 @@ struct RenderSubsystem::RenderBackend {
 		return ShaderHandle{ a.index, a.generation };
 	}
 
-	Result<PSOHandle, RenderError> mkPSO(const PipelineStateDesc& d, bool instanced = false, bool gbuffer = false) {
+	Result<PSOHandle, RenderError> mkPSO(const PipelineStateDesc& d, bool instanced = false, bool gbuffer = false, bool material = false) {
+	// The roughness MRT is single-sample only (MSAA path would need a resolve for it).
+	if (material && msaaSamples > 1) material = false;
 		auto* vs = shaders.get(d.vs.index, d.vs.generation); auto* ps = shaders.get(d.ps.index, d.ps.generation);
 		if (!vs || !ps) return RenderError::InvalidHandle;
 		D::GraphicsPipelineStateCreateInfo ci; ci.PSODesc.Name = d.name.c_str(); ci.PSODesc.PipelineType = D::PIPELINE_TYPE_GRAPHICS;
 			ci.pVS = vs->shader; ci.pPS = ps->shader;
-			ci.GraphicsPipeline.NumRenderTargets = gbuffer ? 3 : 1;
+			ci.GraphicsPipeline.NumRenderTargets = gbuffer ? 3 : (material ? 2 : 1);
 			// Scene passes render into the (RGBA16_FLOAT) HDR target; the G-buffer
 			// pass keeps its 8-bit albedo target + RGBA16F normal/emissive targets.
 			ci.GraphicsPipeline.RTVFormats[0] = gbuffer ? D::TEX_FORMAT_RGBA8_UNORM_SRGB : D::TEX_FORMAT_RGBA16_FLOAT;
 			if (gbuffer) ci.GraphicsPipeline.RTVFormats[1] = D::TEX_FORMAT_RGBA16_FLOAT;
 			if (gbuffer) ci.GraphicsPipeline.RTVFormats[2] = D::TEX_FORMAT_RGBA16_FLOAT;
+	// Raster material PSOs also write roughness (R16_FLOAT) for SSR.
+	if (material) ci.GraphicsPipeline.RTVFormats[1] = D::TEX_FORMAT_R16_FLOAT;
 			ci.GraphicsPipeline.DSVFormat = D::TEX_FORMAT_D32_FLOAT;
 			// The G-buffer pass runs at the configured MSAA sample count too; the
 			// Demo resolves it to 1x before the ray tracing compute pass reads it.
@@ -2189,6 +2196,13 @@ static Vec4 objectMetallicRough(const MaterialDesc& d, bool useOrmAsAo, F32 aoOv
 		ctx->ClearDepthStencil(d, D::CLEAR_DEPTH_FLAG, 1.0f, 0, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 		dc = 0;
 		drawSkybox();
+		if (overrideRTV2) {
+			auto* r2 = static_cast<D::ITextureView*>(overrideRTV2);
+			D::ITextureView* rts[2] = { r, r2 };
+			ctx->SetRenderTargets(2, rts, d, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+			float cc2[] = { 0.0f, 0.0f, 0.0f, 0.0f };
+			ctx->ClearRenderTarget(r2, cc2, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+		}
 	}
 
 	void draw(MeshHandle mh, const Transform& tr) {
@@ -2286,6 +2300,14 @@ static Vec4 objectMetallicRough(const MaterialDesc& d, bool useOrmAsAo, F32 aoOv
 	}
 
 	void end() { if (!overrideRTV) ctx->Flush(); if (!overrideRTV) sc->Present(1); fn++; }
+	/// Drops the optional roughness target again so single-target passes (billboards, 2D, mesh shader) draw with one bound target.
+	void endMaterialTarget() {
+		if (!overrideRTV2) return;
+		overrideRTV2 = nullptr;
+		auto* r = overrideRTV ? static_cast<D::ITextureView*>(overrideRTV) : sc->GetCurrentBackBufferRTV();
+		auto* d = overrideDSV ? static_cast<D::ITextureView*>(overrideDSV) : dsv.RawPtr();
+		ctx->SetRenderTargets(1, &r, d, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+	}
 
 	void drawInstanced(MeshHandle mh, const Vector<Mat4>& worldMatrices) {
 		if (worldMatrices.empty()) return;
@@ -3096,7 +3118,10 @@ Vector<MeshHandle> RenderSubsystem::getModelMeshes(ModelHandle handle) const {
 	return data->result.meshes;
 }
 
-void RenderSubsystem::setRenderTarget(TextureRTV rtv, TextureDSV dsv) { m_backend->overrideRTV = (D::ITextureView*)rtv; m_backend->overrideDSV = (D::ITextureView*)dsv; }
+void RenderSubsystem::setRenderTarget(TextureRTV rtv, TextureDSV dsv) { m_backend->overrideRTV = (D::ITextureView*)rtv; m_backend->overrideDSV = (D::ITextureView*)dsv; m_backend->overrideRTV2 = nullptr; }
+void RenderSubsystem::setMaterialRenderTarget(TextureRTV rtv) { m_backend->overrideRTV2 = (D::ITextureView*)rtv; }
+void RenderSubsystem::endMaterialTarget() { if (m_backend->ok) m_backend->endMaterialTarget(); }
+
 void RenderSubsystem::beginFrame() { if (m_backend->ok) m_backend->begin(); }
 
 void RenderSubsystem::drawMesh(MeshHandle m, const Transform& t) { if (m_backend->ok) m_backend->draw(m, t); }

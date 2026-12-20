@@ -2,6 +2,7 @@
 #include <PostProcess/PostFXShared.hpp>
 #include <PostProcess/PostProcessSubsystem.hpp>
 #include <PostProcess/SsaoSubsystem.hpp>
+#include <PostProcess/SsrSubsystem.hpp>
 #include <PostProcess/TemporalAASubsystem.hpp>
 #include <Rendering/RenderSubsystem.hpp>
 #include "DepthNormalPass.hpp"
@@ -18,6 +19,7 @@ PostFXChain::~PostFXChain() = default;
 void PostFXChain::resetHistory() {
 	if (m_taa) m_taa->resetHistory();
 	if (m_ssao) m_ssao->resetHistory();
+	if (m_ssr) m_ssr->resetHistory();
 }
 
 void PostFXChain::render(const PostFXFrame& frame) {
@@ -66,6 +68,7 @@ void PostFXChain::render(const PostFXFrame& frame) {
 	}
 
 	// ---- TAA: resolves the HDR scene into its own buffer; the tone map then reads that ----
+	void* resolvedColor = frame.sceneSRV;
 	if (m_taa && m_taa->enabled() && frame.sceneSRV && depth) {
 		TemporalAAInput in{};
 		in.colorSRV = frame.sceneSRV;
@@ -78,9 +81,11 @@ void PostFXChain::render(const PostFXFrame& frame) {
 		in.jitterNDC = frame.jitterNDC;
 		in.jitteredViewProjInv = glm::inverse(frame.proj * frame.view);
 		in.frameIndex = frameIndex;
-		m_post->setSceneSourceSRV(m_taa->render(in));
+		resolvedColor = m_taa->render(in);
+		m_post->setSceneSourceSRV(resolvedColor);
 	}
 	else {
+		resolvedColor = frame.sceneSRV;
 		m_post->setSceneSourceSRV(nullptr);
 	}
 
@@ -102,6 +107,20 @@ void PostFXChain::render(const PostFXFrame& frame) {
 		m_post->setSsaoInput(nullptr, 0.0f);
 		m_post->setSsaoNormalSRV(nullptr);
 	}
+	// ---- SSR: after TAA so it reflects the resolved scene; its radiance is added in the tone map
+	if (m_ssr && m_ssr->enabled() && depth && normalSRV && m_taa && resolvedColor) {
+		SsrInput si{};
+		si.colorSRV = resolvedColor;
+		si.depthSRV = depth;
+		si.normalSRV = normalSRV;
+		si.motionSRV = m_taa->motionVectorSRV();
+		si.width = frame.width;
+		si.height = frame.height;
+		void* radiance = m_ssr->render(si);
+		m_post->setSsrInput(radiance, m_ssr->strength());
+	}
+	else {
+		m_post->setSsrInput(nullptr, 0.0f);
+	}
 }
-
 EE_NAMESPACE_POSTPROCESS_END

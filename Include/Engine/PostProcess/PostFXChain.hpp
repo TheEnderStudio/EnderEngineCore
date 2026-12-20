@@ -16,6 +16,7 @@ EE_NAMESPACE_POSTPROCESS_BEGIN
 class PostFXShared;
 class TemporalAASubsystem;
 class SsaoSubsystem;
+class SsrSubsystem;
 class PostProcessSubsystem;
 class DepthNormalPass;
 
@@ -40,6 +41,7 @@ public:
 	void setRenderer(EnderEngine::Rendering::RenderSubsystem* renderer) { m_renderer = renderer; }
 	void setTAA(TemporalAASubsystem* taa) { m_taa = taa; }
 	void setSsao(SsaoSubsystem* ssao) { m_ssao = ssao; }
+	void setSsr(SsrSubsystem* ssr) { m_ssr = ssr; }
 	void setPostProcess(PostProcessSubsystem* post) { m_post = post; }
 
 	/**
@@ -62,6 +64,7 @@ private:
 	EnderEngine::Rendering::RenderSubsystem* m_renderer = nullptr;
 	TemporalAASubsystem* m_taa = nullptr;
 	SsaoSubsystem* m_ssao = nullptr;
+	SsrSubsystem* m_ssr = nullptr;
 	PostProcessSubsystem* m_post = nullptr;
 	UInt32 m_frameIndex = 0;
 	UInt32 m_lastWidth = 0, m_lastHeight = 0;

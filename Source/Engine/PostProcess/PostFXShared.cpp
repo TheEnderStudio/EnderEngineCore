@@ -47,8 +47,7 @@ D::HLSL::CameraAttribs makeFxCamera(const Mat4& view, const Mat4& proj, const Ve
 	cam.mViewProj = toFxMatrix(viewProj);
 	cam.mViewInv = toFxMatrix(glm::inverse(view));
 	cam.mProjInv = toFxMatrix(glm::inverse(proj));
-	cam.mViewProjInv = toFxMatrix(glm::inverse(viewProj));
-	return cam;
+	cam.mViewProjInv = toFxMatrix(glm::inverse(viewProj));	return cam;
 }
 
 } // namespace

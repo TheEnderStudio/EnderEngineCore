@@ -449,6 +449,11 @@ public:
 	 * @param dsv Depth-stencil view (ITextureView*), or nullptr to use internal DSV.
 	 */
 	void setRenderTarget(TextureRTV rtv, TextureDSV dsv = nullptr);
+	/// @brief Optional second scene colour target for the raster material pass (the SSR roughness, R16_FLOAT in R).
+	/// Cleared by setRenderTarget(); must be set after it each frame.
+	void setMaterialRenderTarget(TextureRTV rtv);
+	/// @brief Unbinds the optional material target again (call after the material draws, before billboards/2D).
+	void endMaterialTarget();
 
 	/// @brief Begin a new frame (clear targets, set viewport).
 	void beginFrame();
