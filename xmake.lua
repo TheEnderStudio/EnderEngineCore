@@ -52,6 +52,7 @@ add_includedirs("Backends/DiligentEngine/include/DiligentTools/ThirdParty/imgui"
 add_includedirs("Backends/DiligentEngine")
 add_includedirs("Backends/OIS/include")
 add_includedirs("Backends/PhysX/include")
+add_includedirs("Backends/RmlUi/include")
 
 -- ---------------------------------------------------------------------------
 -- Mode Configuration
@@ -116,6 +117,7 @@ if is_mode("debug") then
 	add_linkdirs("Backends/OIS/lib")
 	add_linkdirs("Backends/PhysX/bin/win.x86_64.vc143.md/debug")
 	add_linkdirs("Backends/SteamAudio/lib/windows-x64")
+	add_linkdirs("Backends/RmlUi/Bin/Debug")
 	add_linkdirs("ThirdParty/libspng/lib/Debug")
 	add_linkdirs("ThirdParty/FreeType/lib")
 	add_linkdirs("ThirdParty/EnderVFiles/bin")
@@ -135,6 +137,7 @@ else
 	add_linkdirs("Backends/OIS/lib")
 	add_linkdirs("Backends/PhysX/bin/win.x86_64.vc143.md/release")
 	add_linkdirs("Backends/SteamAudio/lib/windows-x64")
+	add_linkdirs("Backends/RmlUi/Bin/Release")
 	add_linkdirs("ThirdParty/libspng/lib/Release")
 	add_linkdirs("ThirdParty/FreeType/lib")
 	add_linkdirs("ThirdParty/EnderVFiles/bin")
@@ -220,6 +223,8 @@ target("EnderEngineCore")
 		add_links("NRD")
 		add_links("meshoptimizer")
 		add_links("libcrypto")
+		add_links("rmlui")
+		add_links("rmlui_debugger")
 		add_links("zd")
 	else
 		add_links("spdlog")
@@ -264,8 +269,11 @@ target("EnderEngineCore")
 		add_links("NRD")
 		add_links("meshoptimizer")
 		add_links("libcrypto")
+		add_links("rmlui")
 		add_links("z")
 	end
+	add_includedirs("Backends/DiligentEngine/include/DiligentFX", { private = true })
+	add_includedirs("Backends/DiligentEngine/include/DiligentFX/PostProcess", { private = true })
 target_end()
 
 -- ---------------------------------------------------------------------------

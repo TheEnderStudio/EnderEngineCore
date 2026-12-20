@@ -237,6 +237,14 @@ public:
 	/// @brief Shader-resource view of the same depth texture (multisampled when MSAA is on).
 	/// Null when the depth texture cannot provide one.
 	TextureSRV getDepthSRV() const;
+	/**
+	 * @brief The same depth as an R32_FLOAT shader-resource view.
+	 *
+	 * A D32 depth texture's default SRV has the depth format, which a compute shader's
+	 * `Texture2D<float>.Load` cannot read (it returns 0 for every pixel). The typed R32 view is
+	 * what the temporal effects (TAA motion vectors, SSAO) reconstruct positions from.
+	 */
+	TextureSRV getDepthFloatSRV() const;
 
 	// -------------------------------------------------------------------
 	// G-buffer pass (for hybrid ray tracing)
@@ -354,6 +362,16 @@ public:
 	Result<void, RenderError> updateLight(LightHandle handle, const LightDesc& desc);
 	/// @brief Set the ambient light color and intensity.
 	void setAmbientLight(const Vec3& color, F32 intensity = 0.1f);
+
+	/**
+	 * @brief Sub-pixel offset applied to the camera projection, in NDC.
+	 *
+	 * TAA renders every frame from a slightly different sample position and resolves the
+	 * differences temporally. The offset has to be part of the projection the scene is drawn
+	 * with, which is why it lives here and not in the TAA pass.
+	 */
+	void setProjectionJitter(const Vec2& ndc);
+	EE_NODISCARD Vec2 projectionJitter() const;
 
 	/// @brief Current ambient light (rgb = colour, a = intensity) as uploaded to the frame CB.
 	EE_NODISCARD Vec4 getAmbientLight() const;

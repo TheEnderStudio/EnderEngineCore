@@ -215,6 +215,7 @@ dependencies:
       - {configs: ["*"], from: "LICENSE.txt", to: "LICENSE.txt", source: repo}
       - {configs: ["*"], from: "ThirdPartyNOTICES.txt", to: "ThirdPartyNOTICES.txt", source: repo}
       - {configs: ["*"], from: "README.md", to: "README.md", source: repo}
+      - {configs: ["*"], from: "DiligentFX/PostProcess/Common/interface", to: "include/DiligentFX/PostProcess/Common/interface", source: repo}
       # Diligent-Imgui.lib 不随 cmake install 安装，需从构建树直接复制
       # （Debug/Release 同名，按目录区分）
       - {configs: ["Debug"], from: "DiligentTools/Imgui/Debug/Diligent-Imgui.lib", to: "lib/DiligentTools/Debug/Diligent-Imgui.lib", source: build}

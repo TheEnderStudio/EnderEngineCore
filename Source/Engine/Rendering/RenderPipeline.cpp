@@ -648,7 +648,61 @@ RenderPipeline::RenderPipeline(Jobs::JobExecutor& executor, const RenderPipeline
 	}), PipelineTaskMode::MainThread, c->ui);
 	impl->link(uiPost, { scene, compose, volumetric });
 
-	PipelineTaskId postExecute = addTask(RenderPass::PostExecute, impl->timed([c](const PipelineFrameContext&) -> Result<void, CoreError> {
+	PipelineTaskId postExecute = addTask(RenderPass::PostExecute, impl->timed([c](const PipelineFrameContext& context) -> Result<void, CoreError> {
+		static UInt32 taaFrameCounter = 0;
+		RenderFrame& frame = *static_cast<RenderFrame*>(context.payload);
+		RenderSubsystem& renderer = *c->renderer;
+		// Temporal anti-aliasing runs here, after everything that writes HDR (scene, hybrid
+		// compose, fog) and before the tone map: the post-process then reads its result instead
+		// of the scene target. Doing it inside this pass keeps the pass list, and the tests that
+		// assert it, unchanged.
+		const bool taaDepthReady = renderer.getTextureSRV(frame.resolveDepth) != nullptr || renderer.msaaSamples() <= 1;
+		if (c->taa && c->taa->enabled() && c->postProcess->getSceneSRV() && taaDepthReady) {
+			PostProcess::TemporalAAInput in{};
+			// TAA, like every DiligentFX post effect, needs single-sample inputs: the scene's
+			// resolved colour and the resolved depth. With MSAA off the first is the HDR target
+			// itself; the second only exists after a resolve, so without it TAA is skipped.
+			in.colorSRV = c->postProcess->getSceneSRV();
+			// MSAA off: no resolve pass runs, so frame.resolveDepth is a never-written texture
+			// (the handle still exists). Use the renderer's depth directly through a typed
+			// R32_FLOAT view - the default depth view cannot be Load()ed as Texture2D<float>.
+			in.depthSRV = renderer.msaaSamples() <= 1 ? renderer.getDepthFloatSRV() : renderer.getTextureSRV(frame.resolveDepth);
+			in.width = frame.width;
+			in.height = frame.height;
+			in.view = frame.view;
+			in.proj = frame.proj;
+			in.cameraPos = frame.cameraPos;
+			in.jitterNDC = renderer.projectionJitter();
+			const Mat4 viewProj = frame.proj * frame.view;
+			in.jitteredViewProjInv = glm::inverse(viewProj);
+			in.frameIndex = taaFrameCounter++;
+			void* resolved = c->taa->render(in);
+			c->postProcess->setSceneSourceSRV(resolved);
+		}
+		else {
+			c->postProcess->setSceneSourceSRV(nullptr);
+		}
+		// SSAO runs after TAA: it reuses the shared PostFX context that TAA's resolve began this
+		// frame (depth + cameras). With TAA off nothing fed the context, so SSAO is skipped.
+		if (c->ssao && c->ssao->enabled() && c->taa && c->taa->enabled()) {
+			PostProcess::SsaoInput si{};
+			void* depth = renderer.msaaSamples() <= 1
+				? renderer.getDepthFloatSRV()
+				: renderer.getTextureSRV(frame.resolveDepth);
+			si.depthSRV = depth;
+			si.viewProjInv = glm::inverse(frame.proj * frame.view);
+			si.cameraPos = frame.cameraPos;
+			si.width = frame.width;
+			si.height = frame.height;
+			si.frameIndex = taaFrameCounter;
+			void* ao = c->ssao->render(si);
+			c->postProcess->setSsaoInput(ao, c->ssao->strength());
+			c->postProcess->setSsaoNormalSRV(c->ssao->debugNormalsSRV());
+		}
+		else {
+			c->postProcess->setSsaoInput(nullptr, 0.0f);
+			c->postProcess->setSsaoNormalSRV(nullptr);
+		}
 		c->postProcess->execute();
 		return {};
 	}), PipelineTaskMode::MainThread, c->postProcess);

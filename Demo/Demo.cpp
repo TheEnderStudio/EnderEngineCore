@@ -1,4 +1,4 @@
-﻿#include <Engine/Core/Core.hpp>
+#include <Engine/Core/Core.hpp>
 #include <Engine/Core/Log.hpp>
 #include <Engine/Core/Extension.hpp>
 #include <Engine/Core/Crash.h>
@@ -26,6 +26,9 @@
 #include <Engine/Rendering/MeshShaderSubsystem.hpp>
 #include <Engine/Rendering/RenderPipeline.hpp>
 #include <Engine/Rendering/VolumetricSubsystem.hpp>
+#include <Engine/PostProcess/TemporalAASubsystem.hpp>
+#include <Engine/PostProcess/PostFXShared.hpp>
+#include <Engine/PostProcess/SsaoSubsystem.hpp>
 
 #include <HelloWorld/HelloWorldExt.hpp>
 #include <EngineExt/AdaptiveMusic.hpp>
@@ -213,11 +216,18 @@ int WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int)
 	input.actionMap().bindButton("MoveUp", KeyCode::Space);
 	input.actionMap().bindButton("MoveDown", KeyCode::LeftShift);
 
+	// Antialiasing strategy: TAA supersedes MSAA. Both antialias the same edges, and running them
+	// together pays the MSAA colour/depth bandwidth plus the resolve for a result TAA produces
+	// anyway. The sample count is fixed here because MSAA formats are baked into every PSO at
+	// creation - toggling TAA at runtime therefore does not bring MSAA back.
+	constexpr bool  kEnableTAA = true;
+	constexpr UInt8 kMsaaSamples = kEnableTAA ? 1 : 16;
+
 	// --- Renderer ---
 	RenderSubsystem renderer;
 	renderer.setWindow(window.glfwWindow());
 	renderer.setBackend(RenderBackendType::D3D12);
-	renderer.setMSAASampleCount(16);
+	renderer.setMSAASampleCount(kMsaaSamples);
 	{
 		auto rerr = renderer.initialize();
 		if (rerr.isErr()) {
@@ -375,14 +385,31 @@ float4 main(PSIn i) : SV_TARGET {
 	// --- Shadows ---
 	ShadowSubsystem shadow;
 	VolumetricSubsystem volumetric;
+PostProcess::TemporalAASubsystem taa;
+	PostProcess::PostFXShared postFX; // shared by TAA and SSAO
+	PostProcess::SsaoSubsystem ssao;
 	shadow.attachToRenderer(&renderer);
 	shadow.setConfig(ShadowConfig{ .enabled = true, .resolution = 8192, .numCascades = 4, .partitioning = 0.95f });
 	shadow.initialize();
 	// V1 of the volumetric plan: single-scattering height fog with shadowed sun shafts.
 	// Starts disabled; the DebugUI section below owns the parameters.
 	volumetric.attachToRenderer(&renderer);
+taa.attachToRenderer(&renderer);
 	volumetric.setConfig(VolumetricConfig{ .enabled = false });
 	volumetric.initialize();
+// Temporal anti-aliasing on top of DiligentFX: on by default so the resolve can be judged
+// directly; the DebugUI toggle turns it back off (which also zeroes the jitter).
+taa.setStability(0.9f);
+taa.setEnabled(kEnableTAA);
+taa.initialize();
+	postFX.initialize(&renderer);
+	taa.setPostFX(&postFX);
+	ssao.attachToRenderer(&renderer);
+	ssao.setPostFX(&postFX);
+	ssao.setEnabled(true);
+	ssao.setStrength(1.0f);
+	ssao.setRadius(1.0f);
+	ssao.initialize();
 
 	// --- Compute ---
 	ComputeSubsystem compute;
@@ -540,6 +567,8 @@ float4 main(PSIn i) : SV_TARGET {
 		rpContext.rayTracing = &rayTracing;
 		rpContext.denoising = &denoising;
 		rpContext.volumetric = &volumetric;
+	rpContext.taa = &taa;
+	rpContext.ssao = &ssao;
 		rpContext.postProcess = &postProcess;
 		rpContext.ui = &ui;
 		rpContext.debugUI = &debugUI;
@@ -1020,50 +1049,50 @@ HALT
 			if (debugUI.button(fmt::format("Classic NM Debug: {}", renderer.normalMapDebug() ? "On" : "Off").c_str())) {
 				renderer.setNormalMapDebug(!renderer.normalMapDebug());
 			}
-			// Material ambient occlusion. The Demo's assets carry no occlusion maps, so
-			// there are two ways to see the path work: take occlusion from the
-			// metallic-roughness texture's R channel (only meaningful if the asset was
-			// exported with the ORM convention packed that way), or force a constant.
-			{
-				bool useOrm = renderer.useOrmAsAo();
-				if (debugUI.checkbox("AO from ORM R", &useOrm)) renderer.setUseOrmAsAo(useOrm);
-				F32 aoOverride = renderer.aoOverride();
-				if (debugUI.sliderFloat("AO Override (1 = sampled)", &aoOverride, 0.0f, 1.0f)) {
-					renderer.setAoOverride(aoOverride);
-					// The mesh shader path keeps its own material palette, so the override has
-					// to be pushed into it as well (the raster path reads it per draw).
-					meshShader.refreshMaterials();
-				}
-			}
-			// Specular IBL: the prefiltered sky environment. Off falls back to the
-			// diffuse-only ambient, which is the quickest way to see what it adds
-			// (metals and polished dielectrics are the obvious ones).
-			{
-				bool env = renderer.skyIBLEnabled();
-				if (debugUI.checkbox("Sky IBL", &env)) renderer.setSkyIBLEnabled(env);
-				F32 mipScale = renderer.skyIBLMipScale();
-				if (debugUI.sliderFloat("Sky IBL Mips", &mipScale, 0.0f, 3.0f)) renderer.setSkyIBLMipScale(mipScale);
-				bool envDebug = renderer.skyIBLDebug();
-				if (debugUI.checkbox("Sky IBL Debug", &envDebug)) renderer.setSkyIBLDebug(envDebug);
-				// Cube orientation. The reflection direction itself is standard, so a
-				// mirrored sky can only come from the face convention: try these three
-				// (the Debug mirror ball shows the result immediately) and keep the
-				// combination that matches the skybox above the horizon.
-				{
-					bool flipU = renderer.skyEnvFlipU(), flipV = renderer.skyEnvFlipV(), mirrorY = renderer.skyEnvMirrorY();
-					bool changed = false;
-					changed |= debugUI.checkbox("Sky Env Flip U", &flipU);
-					changed |= debugUI.checkbox("Sky Env Flip V", &flipV);
-					changed |= debugUI.checkbox("Sky Env Mirror Y", &mirrorY);
-					if (changed) renderer.setSkyEnvFlip(flipU, flipV, mirrorY);
-				}
-			}
 			if (msTestGrid) {
 				if (debugUI.button(fmt::format("MS Frustum Cull: {}", msFrustumCull ? "On" : "Off").c_str())) {
 					msFrustumCull = !msFrustumCull;
 					meshShader.setFrustumCulling(msFrustumCull);
 				}
 				debugUI.text("MS visible: {} / {}", meshShader.lastVisibleCount(), 32u * 32u);
+			}
+		}
+		// Material ambient occlusion. The Demo's assets carry no occlusion maps, so
+			// there are two ways to see the path work: take occlusion from the
+			// metallic-roughness texture's R channel (only meaningful if the asset was
+			// exported with the ORM convention packed that way), or force a constant.
+		{
+			bool useOrm = renderer.useOrmAsAo();
+			if (debugUI.checkbox("AO from ORM R", &useOrm)) renderer.setUseOrmAsAo(useOrm);
+			F32 aoOverride = renderer.aoOverride();
+			if (debugUI.sliderFloat("AO Override (1 = sampled)", &aoOverride, 0.0f, 1.0f)) {
+				renderer.setAoOverride(aoOverride);
+				// The mesh shader path keeps its own material palette, so the override has
+				// to be pushed into it as well (the raster path reads it per draw).
+				meshShader.refreshMaterials();
+			}
+		}
+		// Specular IBL: the prefiltered sky environment. Off falls back to the
+		// diffuse-only ambient, which is the quickest way to see what it adds
+		// (metals and polished dielectrics are the obvious ones).
+		{
+			bool env = renderer.skyIBLEnabled();
+			if (debugUI.checkbox("Sky IBL", &env)) renderer.setSkyIBLEnabled(env);
+			F32 mipScale = renderer.skyIBLMipScale();
+			if (debugUI.sliderFloat("Sky IBL Mips", &mipScale, 0.0f, 3.0f)) renderer.setSkyIBLMipScale(mipScale);
+			bool envDebug = renderer.skyIBLDebug();
+			if (debugUI.checkbox("Sky IBL Debug", &envDebug)) renderer.setSkyIBLDebug(envDebug);
+			// Cube orientation. The reflection direction itself is standard, so a
+			// mirrored sky can only come from the face convention: try these three
+			// (the Debug mirror ball shows the result immediately) and keep the
+			// combination that matches the skybox above the horizon.
+			{
+				bool flipU = renderer.skyEnvFlipU(), flipV = renderer.skyEnvFlipV(), mirrorY = renderer.skyEnvMirrorY();
+				bool changed = false;
+				changed |= debugUI.checkbox("Sky Env Flip U", &flipU);
+				changed |= debugUI.checkbox("Sky Env Flip V", &flipV);
+				changed |= debugUI.checkbox("Sky Env Mirror Y", &mirrorY);
+				if (changed) renderer.setSkyEnvFlip(flipU, flipV, mirrorY);
 			}
 		}
 		if (hybridRT) {
@@ -1207,9 +1236,9 @@ HALT
 			changed |= debugUI.sliderFloat("Fog Noise Speed", &vc.noiseSpeed, 0.0f, 2.0f);
 			// Debug views: 0 = lit scene, 1 = in-scattering, 2 = transmittance, 3 = both.
 			{
-				static const char* kFogDebugNames[] = { "Off", "In-Scattering", "Transmittance", "Both", "Spot Shadow" };
-				if (debugUI.button(fmt::format("Fog Debug View: {}", kFogDebugNames[vc.debugMode % 5]).c_str())) {
-					vc.debugMode = (vc.debugMode + 1) % 5;
+				static const char* kFogDebugNames[] = { "Off", "In-Scattering", "Transmittance", "Both", "Spot Shadow", "SSAO", "Normals" };
+				if (debugUI.button(fmt::format("Fog Debug View: {}", kFogDebugNames[vc.debugMode % 7]).c_str())) {
+					vc.debugMode = (vc.debugMode + 1) % 7;
 					changed = true;
 				}
 			}
@@ -1229,6 +1258,48 @@ HALT
 					volumetric.getScatteringSRV() ? "ok" : "MISSING",
 					(int)renderer.msaaSamples());
 			}
+		}
+
+		// ---- Temporal anti-aliasing -------------------------------------------
+		{
+			bool taaEnabled = taa.enabled();
+			if (debugUI.checkbox("Temporal AA (TAA)", &taaEnabled)) taa.setEnabled(taaEnabled);
+			float stability = taa.stability();
+			if (debugUI.sliderFloat("TAA Stability", &stability, 0.0f, 0.98f)) taa.setStability(stability);
+			if (debugUI.button("Reset TAA history")) taa.resetHistory();
+			// ---- SSAO ----
+			{
+				bool sOn = ssao.enabled();
+				if (debugUI.checkbox("SSAO", &sOn)) ssao.setEnabled(sOn);
+				float sStr = ssao.strength();
+				if (debugUI.sliderFloat("SSAO Strength", &sStr, 0.0f, 1.0f)) ssao.setStrength(sStr);
+				float sStab = ssao.temporalStability();
+				if (debugUI.sliderFloat("SSAO Temporal Stability", &sStab, 0.0f, 0.95f)) ssao.setTemporalStability(sStab);
+				float sRad = ssao.radius();
+				if (debugUI.sliderFloat("SSAO Radius", &sRad, 0.1f, 5.0f)) ssao.setRadius(sRad);
+				if (debugUI.button("Reset SSAO history")) ssao.resetHistory();
+			}
+			// ---- auto exposure ----
+			{
+				bool aeOn = ppCfg.autoExposure.enabled;
+				if (debugUI.checkbox("Auto Exposure", &aeOn)) {
+					ppCfg.autoExposure.enabled = aeOn;
+					if (aeOn) postProcess.resetAutoExposure(); // start from the current estimate
+					postProcess.setConfig(ppCfg);
+				}
+				bool aeChanged = false;
+				aeChanged |= debugUI.sliderFloat("AE Key", &ppCfg.autoExposure.key, 0.02f, 0.6f);
+				aeChanged |= debugUI.sliderFloat("AE Bias (stops)", &ppCfg.autoExposure.bias, -3.0f, 3.0f);
+				aeChanged |= debugUI.sliderFloat("AE Speed Up", &ppCfg.autoExposure.speedUp, 0.1f, 8.0f);
+				aeChanged |= debugUI.sliderFloat("AE Speed Down", &ppCfg.autoExposure.speedDown, 0.1f, 8.0f);
+				aeChanged |= debugUI.sliderFloat("AE Min", &ppCfg.autoExposure.minExposure, 0.01f, 2.0f);
+				aeChanged |= debugUI.sliderFloat("AE Max", &ppCfg.autoExposure.maxExposure, 1.0f, 100.0f);
+				if (aeChanged) postProcess.setConfig(ppCfg);
+				if (debugUI.button("Reset adaptation")) postProcess.resetAutoExposure();
+			}
+			debugUI.text("TAA: {} | {:.2f} ms | MSAA {}", taa.enabled() ? "on" : "off", taa.lastResolveMs(),
+				(int)ppCfg.sampleCount);
+			debugUI.text("TAA and MSAA are exclusive at startup (PSO formats are baked).");
 		}
 
 		// Shadow debug view (raster only): 1 = the shadow term itself, 2 = which cascade the
@@ -1591,7 +1662,9 @@ HALT
 		if (fbW != ww || fbH != wh) {
 			ww = fbW; wh = fbH;
 			renderer.resize(ww, wh);
-			postProcess.resize(ww, wh);
+			// Frame time for the exposure adaptation (the pass runs on the GPU, so it is data).
+	postProcess.setDeltaTime(dt);
+	postProcess.resize(ww, wh);
 			debugUI.resize(ww, wh);
 			render2d.setScreenSize(ww, wh);
 			ui.setScreenSize(ww, wh);
@@ -1740,7 +1813,16 @@ HALT
 	}
 
 		fly.update(input, dt, &physicsBodies);
-		renderer.updateCamera(camHandle.value(), fly.toDesc(ww, wh));
+		// The jitter has to be part of the projection the frame is drawn with, so it is set before
+	// updateCamera() rebuilds it. Disabled TAA must render unjittered.
+	if (taa.enabled()) {
+		const Vec2 jp = taa.nextJitterPixels();
+		renderer.setProjectionJitter(Vec2(2.0f * jp.x / (F32)std::max(ww, 1u), -2.0f * jp.y / (F32)std::max(wh, 1u)));
+	}
+	else {
+		renderer.setProjectionJitter(Vec2(0.0f));
+	}
+	renderer.updateCamera(camHandle.value(), fly.toDesc(ww, wh));
 
 		// The render pipeline owns every frame: shadow cascades, geometry
 		// submission and the frame tail. There is no inline fallback, so report a
@@ -2122,6 +2204,9 @@ HALT
 	denoising.shutdown();
 	meshShader.shutdown();
 	renderer.shutdown();
+	ssao.shutdown();
+	taa.shutdown();
+	postFX.shutdown();
 	postProcess.shutdown();
 	debugUI.shutdown();
 	input.shutdown();

@@ -1,6 +1,7 @@
 #include <Rendering/RenderSubsystem.hpp>
 #include <Core/Log.hpp>
 #include <Core/Crash.h>
+#include <Core/Allocation.hpp>
 #include <Rendering/Errors.hpp>
 #include <Rendering/RenderEvents.hpp>
 #include <Rendering/ShadowSubsystem.hpp>
@@ -1087,6 +1088,8 @@ struct RenderSubsystem::RenderBackend {
 	/// fog pass reads the scene depth, and asking for a fresh view every frame was both
 	/// wasteful and occasionally came back null.
 	D::RefCntAutoPtr<D::ITextureView>   depthSRV;
+	/// R32_FLOAT view of the same depth, for the compute passes that Load() it as Texture2D<float>.
+	D::RefCntAutoPtr<D::ITextureView>   depthFloatSRV;
 	void* wnd = nullptr;
 	UInt32 w = 1280, h = 720;
 	RenderBackendType backendType = RenderBackendType::Auto;
@@ -1263,6 +1266,8 @@ struct RenderSubsystem::RenderBackend {
 	LightConstants lcBuf;
 	/// Local light shadow matrices, uploaded with the frame constants.
 	Mat4 localShadowVP[kLocalShadowMatrixCount] = {};
+	/// Sub-pixel projection offset for TAA (NDC).
+	Vec2 jitter = Vec2(0.0f);
 	/// The spot light shadow array, bound to the material SRB by bindShadow().
 	D::ITextureView* localShadowSRV = nullptr;
 	Vector<LightHandle> activeLights;
@@ -1429,7 +1434,9 @@ struct RenderSubsystem::RenderBackend {
 
 		// BIND_SHADER_RESOURCE: the volumetric pass reads the scene depth to bound its march.
 		D::TextureDesc td; td.Name = "Depth"; td.Type = D::RESOURCE_DIM_TEX_2D; td.Width = scd.Width; td.Height = scd.Height; td.Format = scd.DepthBufferFormat; td.BindFlags = D::BIND_DEPTH_STENCIL | D::BIND_SHADER_RESOURCE; td.Usage = D::USAGE_DEFAULT; td.SampleCount = msaaSamples;
-		D::RefCntAutoPtr<D::ITexture> dt; device->CreateTexture(td, nullptr, &dt); if (dt) { dsv = dt->GetDefaultView(D::TEXTURE_VIEW_DEPTH_STENCIL); depthSRV = dt->GetDefaultView(D::TEXTURE_VIEW_SHADER_RESOURCE); }
+		D::RefCntAutoPtr<D::ITexture> dt; device->CreateTexture(td, nullptr, &dt); if (dt) { dsv = dt->GetDefaultView(D::TEXTURE_VIEW_DEPTH_STENCIL); depthSRV = dt->GetDefaultView(D::TEXTURE_VIEW_SHADER_RESOURCE);
+		D::TextureViewDesc fd; fd.ViewType = D::TEXTURE_VIEW_SHADER_RESOURCE; fd.TextureDim = D::RESOURCE_DIM_TEX_2D; fd.Format = D::TEX_FORMAT_R32_FLOAT;
+		dt->CreateView(fd, &depthFloatSRV); }
 		return {};
 	}
 
@@ -2891,7 +2898,13 @@ Result<CameraHandle, RenderError> RenderSubsystem::createCamera(const CameraDesc
 }
 Result<void, RenderError> RenderSubsystem::updateCamera(CameraHandle h, const CameraDesc& d) {
 	auto* c = m_backend->cameras.get(h.index, h.generation); if (!c) return RenderError::CameraNotFound;
-	c->desc = d; c->proj = glm::perspective(glm::radians(d.fov), c->aspect, d.nearP, d.farP); c->view = glm::lookAt(d.pos, d.target, d.up);
+	c->desc = d; c->proj = glm::perspective(glm::radians(d.fov), c->aspect, d.nearP, d.farP);
+	// TAA jitter: for a left-handed projection clip.w is the view depth, so adding the NDC
+	// offset to the third column shifts the projected position by exactly that much.
+	if (m_backend->jitter.x != 0.0f || m_backend->jitter.y != 0.0f) {
+		c->proj[2][0] += m_backend->jitter.x;
+		c->proj[2][1] += m_backend->jitter.y;
+	} c->view = glm::lookAt(d.pos, d.target, d.up);
 	if (h == m_backend->camHandle) m_backend->cam = *c;
 	return {};
 }
@@ -3140,6 +3153,9 @@ UInt32 RenderSubsystem::assignLocalShadowSlices(UInt32 maxSlices) {
 	}
 	return slice;
 }
+
+void RenderSubsystem::setProjectionJitter(const Vec2& ndc) { m_backend->jitter = ndc; }
+Vec2 RenderSubsystem::projectionJitter() const { return m_backend->jitter; }
 
 void RenderSubsystem::setLocalShadowSRV(void* srv) {
 	m_backend->localShadowSRV = static_cast<D::ITextureView*>(srv);
@@ -3435,6 +3451,11 @@ void RenderSubsystem::getActiveLights(LightConstants& out, UInt32& count) const 
 	out = b.lcBuf;
 	count = static_cast<UInt32>(std::min<size_t>(b.activeLights.size(), MaxLights));
 }
+TextureSRV RenderSubsystem::getDepthFloatSRV() const {
+	auto& b = *m_backend;
+	return b.ok ? b.depthFloatSRV.RawPtr() : nullptr;
+}
+
 TextureSRV RenderSubsystem::getDepthSRV() const {
 	auto& b = *m_backend;
 	// Cached at creation: asking the texture for a view every frame was both wasteful and,
@@ -3486,7 +3507,10 @@ void RenderSubsystem::resize(UInt32 ww, UInt32 wh) {
 		m_backend->device->CreateTexture(td, nullptr, &dt);
 		m_backend->dsv.Release();
 	m_backend->depthSRV.Release();
-		if (dt) { m_backend->dsv = dt->GetDefaultView(D::TEXTURE_VIEW_DEPTH_STENCIL); m_backend->depthSRV = dt->GetDefaultView(D::TEXTURE_VIEW_SHADER_RESOURCE); }
+	m_backend->depthFloatSRV.Release();
+		if (dt) { m_backend->dsv = dt->GetDefaultView(D::TEXTURE_VIEW_DEPTH_STENCIL); m_backend->depthSRV = dt->GetDefaultView(D::TEXTURE_VIEW_SHADER_RESOURCE);
+		D::TextureViewDesc fd; fd.ViewType = D::TEXTURE_VIEW_SHADER_RESOURCE; fd.TextureDim = D::RESOURCE_DIM_TEX_2D; fd.Format = D::TEX_FORMAT_R32_FLOAT;
+		dt->CreateView(fd, &m_backend->depthFloatSRV); }
 	}
 
 	if (m_backend->camHandle.isValid()) { auto* c = m_backend->cameras.get(m_backend->camHandle.index, m_backend->camHandle.generation); if (c) { c->aspect = (F32)ww / (F32)wh; c->desc.w = (F32)ww; c->desc.h = (F32)wh; c->proj = glm::perspective(glm::radians(c->desc.fov), c->aspect, c->desc.nearP, c->desc.farP); m_backend->cam = *c; } }
@@ -3528,7 +3552,17 @@ Result<void, CoreError> RenderSubsystem::onInitialize() {
 	}
 	return {};
 }
-void RenderSubsystem::onShutdown() { m_backend->ok = false;
+void RenderSubsystem::onShutdown() {
+	// Drain the GPU before any device object is released. Every subsystem keeps its own
+	// reference to the immediate context, so the last release can happen in an unrelated
+	// destructor; if the queue still has work in flight at that moment, D3D12 finalizes the
+	// context (and the command signature it owns) while the GPU is using it and reports
+	// OBJECT_DELETED_WHILE_STILL_IN_USE.
+	if (m_backend->ctx) {
+		m_backend->ctx->Flush();
+		m_backend->ctx->WaitForIdle();
+	}
+	m_backend->ok = false;
 	m_backend->device.Release(); m_backend->ctx.Release();
 	m_backend->sc.Release(); m_backend->factory.Release();
 	D::SetDebugMessageCallback(nullptr);

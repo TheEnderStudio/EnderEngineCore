@@ -43,8 +43,12 @@ $sources = @{
     # Both volumetric backends prepend a depth prologue per variant (single-sample / MSAA),
     # so the script composes the same source the runtime does.
     # Post-process shaders were previously only ever compiled at runtime by the backend.
+    'Source/Engine/PostProcess/SsaoSubsystem.cpp' = @(
+        @{ name = 'g_DepthNormalCS'; profile = 'cs_6_5' }
+    )
     'Source/Engine/PostProcess/PostProcessSubsystem.cpp' = @(
         @{ name = 'g_FS_VS';     profile = 'vs_6_5' },
+        @{ name = 'g_AutoExposureCS'; profile = 'cs_6_5' },
         @{ name = 'g_ToneMapPS'; profile = 'ps_6_5' },
         @{ name = 'g_BrightPS';  profile = 'ps_6_5' },
         @{ name = 'g_BlurPS';    profile = 'ps_6_5' }

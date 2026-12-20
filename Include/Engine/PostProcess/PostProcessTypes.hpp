@@ -35,8 +35,28 @@ struct ToneMapConfig {
 };
 
 /// @brief Top-level post-process configuration combining tone mapping, bloom, custom shaders, and MSAA.
+/// @brief Automatic exposure (eye adaptation).
+struct AutoExposureConfig {
+	bool enabled = false;
+	/// Middle-grey the average luminance is mapped onto.
+	F32  key = 0.18f;
+	/// Exposure limits in target-exposure units, so a pitch-black frame cannot blow up.
+	F32  minExposure = 0.05f;
+	F32  maxExposure = 40.0f;
+	/// Adaptation rates in 1/seconds. Separate ones for getting brighter and darker: that
+	/// asymmetry is what makes walking into a dark room feel gradual instead of instant.
+	F32  speedUp = 5.0f;
+	F32  speedDown = 3.0f;
+	/// User compensation in stops, applied on top of the automatic exposure.
+	F32  bias = 0.0f;
+	/// Frame time used by the adaptation; the caller updates it through setDeltaTime().
+	F32  deltaTime = 1.0f / 60.0f;
+};
 struct PostProcessConfig {
 	ToneMapConfig toneMap;
+	/// Automatic exposure. Off by default: the manual exposure stays authoritative until it is
+	/// switched on, and even then it acts as a bias on top of the adapted value.
+	AutoExposureConfig autoExposure;
 	BloomConfig   bloom;
 	bool          enabled     = true;   ///< Skip entire post-process when false.
 	String        customShader;         ///< HLSL source for Custom effect (entry: "customMain").
