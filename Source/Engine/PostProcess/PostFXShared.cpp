@@ -33,21 +33,38 @@ D::HLSL::CameraAttribs makeFxCamera(const Mat4& view, const Mat4& proj, const Ve
 	cam.f4Position = D::float4(position.x, position.y, position.z, 1.0f);
 	cam.f4ViewportSize = D::float4((float)width, (float)height,
 		width > 0 ? 1.0f / (float)width : 0.0f, height > 0 ? 1.0f / (float)height : 0.0f);
-	cam.fNearPlaneZ = 0.1f;
-	cam.fFarPlaneZ = 1000.0f;
-	// The engine projects with a left-handed transform and NDC y up: handness -1 keeps
-	// DiligentFX's reprojection in the same space.
-	cam.fHandness = -1.0f;
+	// glm::perspective is right-handed with clip.w = -viewZ, while DiligentFX's
+	// depth->view helpers assume w = viewZ (positive view depth):
+	//   viewZ = H[3][2] / (depth - H[2][2]),  x = viewZ * ndc.x / H[0][0].
+	// Rebuild the matrix in that convention (same coefficients, mirrored view z).
+	// glm stores [col][row]; the HLSL-visible row-vector matrix is H = M^T.
+	const F32 nearPlane = proj[3][2] / (proj[2][2] - 1.0f);
+	const F32 farPlane = proj[3][2] / (proj[2][2] + 1.0f);
+	Mat4 viewF = view;
+	for (int col = 0; col < 4; ++col) viewF[col][2] = -viewF[col][2];
+	Mat4 projF(0.0f);
+	projF[0][0] = proj[0][0];
+	projF[1][1] = proj[1][1];
+	projF[2][2] = -proj[2][2];   // H[2][2] = +(f+n)/(f-n)
+	projF[2][3] = 1.0f;          // H[2][3] = 1  -> clip.w = viewZ
+	projF[3][2] = proj[3][2];    // H[3][2] = -2fn/(f-n) -> z = H[3][2]/(d - H[2][2]) > 0
+	projF[2][0] = jitterNDC.x;   // H[2][0] -> clip.x += viewZ * jitter
+	projF[2][1] = jitterNDC.y;
+
+	cam.fNearPlaneZ = nearPlane;
+	cam.fFarPlaneZ = farPlane;
+	cam.fHandness = 1.0f;
 	cam.uiFrameIndex = frameIndex;
 	cam.f2Jitter = D::float2(jitterNDC.x, jitterNDC.y);
 
-	const Mat4 viewProj = proj * view;
-	cam.mView = toFxMatrix(view);
-	cam.mProj = toFxMatrix(proj);
+	const Mat4 viewProj = projF * viewF;
+	cam.mView = toFxMatrix(viewF);
+	cam.mProj = toFxMatrix(projF);
 	cam.mViewProj = toFxMatrix(viewProj);
-	cam.mViewInv = toFxMatrix(glm::inverse(view));
-	cam.mProjInv = toFxMatrix(glm::inverse(proj));
-	cam.mViewProjInv = toFxMatrix(glm::inverse(viewProj));	return cam;
+	cam.mViewInv = toFxMatrix(glm::inverse(viewF));
+	cam.mProjInv = toFxMatrix(glm::inverse(projF));
+	cam.mViewProjInv = toFxMatrix(glm::inverse(viewProj));
+	return cam;
 }
 
 } // namespace
