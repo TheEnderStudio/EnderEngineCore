@@ -1,4 +1,4 @@
-﻿#include <Rendering/DebugUISubsystem.hpp>
+#include <Rendering/DebugUISubsystem.hpp>
 #include <Core/Log.hpp>
 
 #ifdef EE_DEBUG
@@ -110,6 +110,27 @@ bool DebugUISubsystem::sliderInt(const char* label, int* v, int min, int max) {
 #endif
 }
 
+bool DebugUISubsystem::saveLayout() {
+#ifdef EE_DEBUG
+	if (!m_impl->ok) return false;
+	ImGui::SaveIniSettingsToDisk("DebugUIConfig.ini");
+	EInfo("DebugUI: layout saved to DebugUIConfig.ini");
+	return true;
+#else
+	return false;
+#endif
+}
+
+bool DebugUISubsystem::loadLayout() {
+#ifdef EE_DEBUG
+	if (!m_impl->ok) return false;
+	ImGui::LoadIniSettingsFromDisk("DebugUIConfig.ini");
+	EInfo("DebugUI: layout loaded from DebugUIConfig.ini");
+	return true;
+#else
+	return false;
+#endif
+}
 void DebugUISubsystem::separator() {
 #ifdef EE_DEBUG
 	ImGui::Separator();
@@ -194,10 +215,10 @@ Result<void, CoreError> DebugUISubsystem::onInitialize() {
 		D::TEX_FORMAT_RGBA8_UNORM_SRGB, D::TEX_FORMAT_UNKNOWN);
 	m_impl->renderer = std::make_unique<D::ImGuiImplDiligent>(ci);
 	ImGui::StyleColorsDark();
-	// Persist the window layout (position, size, collapsed state) in imgui.ini in the working
-	// directory: ImGui loads it on the first NewFrame and rewrites it whenever the user moves
-	// or resizes a window. Delete the file to fall back to the default layout.
-	ImGui::GetIO().IniFilename = "DebugUIConfig.ini";
+	// Layout is read-only: load DebugUIConfig.ini once here (it may be hand-edited / version
+	// controlled), then disable ImGui's ini writer so the app never rewrites the file.
+	ImGui::LoadIniSettingsFromDisk("DebugUIConfig.ini");
+	ImGui::GetIO().IniFilename = nullptr;
 	m_impl->ok = true;
 	EInfo("DebugUI initialized");
 	return {};
@@ -209,11 +230,7 @@ Result<void, CoreError> DebugUISubsystem::onInitialize() {
 void DebugUISubsystem::onShutdown() {
 #ifdef EE_DEBUG
 	m_impl->ok = false;
-	if (m_impl->renderer) {
-		// Flush the current layout before the ImGui context goes away (ImGui also auto-saves).
-		if (ImGui::GetIO().IniFilename) ImGui::SaveIniSettingsToDisk(ImGui::GetIO().IniFilename);
-		m_impl->renderer.reset();
-	}
+	m_impl->renderer.reset();
 	EInfo("DebugUI shut down");
 #endif
 }

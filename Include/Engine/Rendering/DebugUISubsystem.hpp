@@ -91,6 +91,11 @@ public:
 	/// @brief Display an ImGui separator.
 	void separator();
 
+	/// @brief Save the current ImGui window layout to DebugUIConfig.ini (the file read at startup).
+	bool saveLayout();
+	/// @brief Reload the ImGui window layout from DebugUIConfig.ini (applied on the next frame).
+	bool loadLayout();
+
 	// ---------------------------------------------------------------
 	// Frame lifecycle
 	// ---------------------------------------------------------------

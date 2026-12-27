@@ -1,4 +1,4 @@
-﻿#include <Engine/Core/Core.hpp>
+#include <Engine/Core/Core.hpp>
 #include <Engine/Core/Log.hpp>
 #include <Engine/Core/Extension.hpp>
 #include <Engine/Core/Crash.h>
@@ -41,6 +41,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <chrono>
+#include <thread>
 #include <atomic>
 #include <filesystem>
 #include <random>
@@ -1599,6 +1600,8 @@ HALT
 	}
 	{
 		debugUI.beginWindow("Diagnostics");
+		if (debugUI.button("Save Layout (DebugUIConfig.ini)")) debugUI.saveLayout();
+		if (debugUI.button("Load Layout (DebugUIConfig.ini)")) debugUI.loadLayout();
 		debugUI.text("Camera X: {}", fly.pos.x);
 		debugUI.text("Camera Y: {}", fly.pos.y);
 		debugUI.text("Camera Z: {}", fly.pos.z);
@@ -1760,6 +1763,13 @@ HALT
 
 		UInt32 fbW, fbH;
 		window.getFramebufferSize(fbW, fbH);
+		// Minimized: the framebuffer is 0x0. Creating 0-sized render targets is invalid (Diligent rejects
+		// the textures and a debug assertion fires in SetRenderTargets), so skip this frame and keep
+		// the previous ww/wh; once restored the size differs again and the resize path below recreates all.
+		if (fbW == 0 || fbH == 0) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(16));
+			continue;
+		}
 		if (fbW != ww || fbH != wh) {
 			ww = fbW; wh = fbH;
 			renderer.resize(ww, wh);
