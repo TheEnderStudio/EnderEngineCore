@@ -236,6 +236,47 @@ struct PSIn { float4 Pos : SV_POSITION; float4 Col : TEXCOORD0; float3 TexCoord 
 float4 main(PSIn i) : SV_TARGET { return g_SkyTex.Sample(g_SkySamp, i.TexCoord); }
 )";
 
+// Tiled lighting: per-16x16-tile light lists for the forward pass. One thread per tile loops
+// the scene lights and writes the indices of those whose screen-space bounding square touches
+// the tile (directional lights always pass). Tile's indices live at [t*64, t*64+count).
+static const char* g_TileLightCS = R"(
+struct Light { float4 CI; float4 DT; float4 PR; float4 CA; };
+cbuffer TileCB : register(b0) { float4x4 g_ViewProj; float4 g_Screen; float4 g_Info; };
+cbuffer Lights : register(b1) { Light g_Lights[64]; };
+RWStructuredBuffer<uint> g_TileLightCount : register(u0);
+RWStructuredBuffer<uint> g_TileLightIndices : register(u1);
+
+[numthreads(1,1,1)]
+void main(uint3 tid : SV_DispatchThreadID)
+{
+    const uint tileX = tid.x, tileY = tid.y;
+    const uint tilesX = (uint)g_Info.x, tilesY = (uint)g_Info.y;
+    if (tileX >= tilesX || tileY >= tilesY) return;
+    const uint tileIdx = tileY * tilesX + tileX;
+    const uint lightCount = (uint)g_Info.z;
+    const float2 center = float2(tileX * 16.0 + 8.0, tileY * 16.0 + 8.0);
+    uint count = 0;
+    const uint base = tileIdx * 64u;
+    for (uint i = 0; i < lightCount; i++)
+    {
+        Light L = g_Lights[i];
+        bool hit = L.DT.a < 0.5; // directional: always relevant
+        if (!hit)
+        {
+            const float4 clip = mul(g_ViewProj, float4(L.PR.xyz, 1.0));
+            if (clip.w > 1e-4)
+            {
+                const float2 px = (clip.xy / clip.w * float2(0.5, -0.5) + 0.5) * g_Screen.xy;
+                const float rp = L.PR.w * abs(g_Info.w) / clip.w * 0.5 * g_Screen.y * 1.5;
+                const float2 d = abs(px - center);
+                hit = d.x <= rp + 8.0 && d.y <= rp + 8.0;
+            }
+        }
+        if (hit && count < 64u) { g_TileLightIndices[base + count] = i; count++; }
+    }
+    g_TileLightCount[tileIdx] = count;
+}
+)";
 static const char* g_PS = R"(
 Texture2D    t_BC         : register(t0);
 Texture2D    t_NormalMap  : register(t1);
@@ -260,6 +301,10 @@ Texture2D    t_AO         : register(t7);
 // (-1 = the light has no map), and g_LocalShadowVP projects into it.
 Texture2DArray g_LocalShadowMap : register(t8);
 SamplerComparisonState g_LocalShadowMap_sampler : register(s8);
+// Tiled lighting: per-tile counts/indices built by g_TileLightCS; light data stays in Lights.
+StructuredBuffer<uint> g_TileLightCount : register(t9);
+StructuredBuffer<uint> g_TileLightIndices : register(t10);
+cbuffer Tile : register(b3) { uint g_TileCountX; uint g_TileCountY; uint g_TileSize; uint _tilePad; };
 
 
 cbuffer Frame : register(b0)
@@ -358,7 +403,7 @@ struct Light
 
 cbuffer Lights : register(b1)
 {
-    Light g_Lights[8];
+    Light g_Lights[64];
 };
 
 cbuffer Object : register(b2)
@@ -591,7 +636,7 @@ float LocalLightShadow(float3 wp, float sliceIndex, float3 lightPos, float faces
     return g_LocalShadowMap.SampleCmpLevelZero(g_LocalShadowMap_sampler, float3(sc.xy, (float)slice), sc.z - 0.002).r;
 }
 
-float3 DoLight(float3 wp, float3 N, float3 V, float3 bc, float m, float r, float ao)
+float3 DoLight(float3 wp, float3 N, float3 V, float3 bc, float m, float r, float ao, float2 pixelPos)
 {
     // Diffuse term of one light: real NdotL by default, the wrapped form as the wrap
     // parameter rises. g_LightParams.x = 0 is Lambert, 1 is exactly the half-Lambert
@@ -607,9 +652,15 @@ float3 DoLight(float3 wp, float3 N, float3 V, float3 bc, float m, float r, float
     // without it a metal surface would be lit twice by the ambient. Occlusion is a
     // property of indirect light only, so it scales these two terms and not the sun.
     float3 col = (SkyIrradiance(N) * g_Ambient.a * bc * (1.0 - m) + SkySpecular(N, V, F0, r) * g_Ambient.a) * ao;
-    for (uint i = 0; i < g_LightCount && i < 8; i++)
+    // Tiled lighting: only the lights the tile culling pass put into this pixel's tile.
+    const uint2 tileCoord = uint2(pixelPos) / g_TileSize;
+    const uint tileIdx = tileCoord.y * g_TileCountX + tileCoord.x;
+    const uint tileLightCount = g_TileLightCount[tileIdx];
+    const uint tileLightBase = tileIdx * 64u;
+    for (uint k = 0; k < tileLightCount; k++)
     {
-        Light L = g_Lights[i];
+        const uint li = g_TileLightIndices[tileLightBase + k];
+        Light L = g_Lights[li];
         float3 lc = L.CI.rgb;
         float  intensity = L.CI.a;
         float  lt = L.DT.a;
@@ -747,12 +798,20 @@ float4 main(PSIn i, out float4 oMaterial : SV_TARGET1) : SV_TARGET
             float3 col = (cs == 0) ? float3(1, 0, 0) : ((cs == 1) ? float3(0, 1, 0) : ((cs == 2) ? float3(0, 0, 1) : float3(1, 1, 0)));
             return float4(col, 1.0);
         }
-        float4 sc = mul(g_ShadowMapUVDepth[cs], float4(i.WP, 1.0));
+        if (g_LightParams.y > 3.5)
+        {
+            // Debug view 4 'Tile Lights': how many lights the tile culling pass put in this
+            // pixel's tile (grayscale, 32 lights = white).
+            const uint2 dbgTile = uint2(i.Pos.xy) / g_TileSize;
+            const uint dbgIdx = dbgTile.y * g_TileCountX + dbgTile.x;
+            const float n = (float)g_TileLightCount[dbgIdx];
+            return float4(n / 32.0, n / 32.0, n / 32.0, 1.0);
+        }        float4 sc = mul(g_ShadowMapUVDepth[cs], float4(i.WP, 1.0));
         sc.xyz /= max(sc.w, 1e-6);
         return float4(saturate(sc.x), saturate(sc.y), saturate(sc.z), 1.0);
     }
 
-    float3 lit = DoLight(i.WP, N, V, bc, m, r, ao);
+    float3 lit = DoLight(i.WP, N, V, bc, m, r, ao, i.Pos.xy);
     // Emissive is self-emission: added after lighting (not tinted by the light).
     return float4(lit + emis, a);
 }
@@ -780,6 +839,10 @@ Texture2D    t_AO         : register(t7);
 // (-1 = the light has no map), and g_LocalShadowVP projects into it.
 Texture2DArray g_LocalShadowMap : register(t8);
 SamplerComparisonState g_LocalShadowMap_sampler : register(s8);
+// Tiled lighting: per-tile counts/indices built by g_TileLightCS; light data stays in Lights.
+StructuredBuffer<uint> g_TileLightCount : register(t9);
+StructuredBuffer<uint> g_TileLightIndices : register(t10);
+cbuffer Tile : register(b3) { uint g_TileCountX; uint g_TileCountY; uint g_TileSize; uint _tilePad; };
 
 cbuffer Frame : register(b0)
 {
@@ -1080,6 +1143,10 @@ UInt32 RenderSubsystem::orientNormalsToWinding(Vector<Vertex>& vertices, const V
 // RenderBackend
 // ===================================================================
 
+/// Tiled lighting capacities: up to 3840x2160 at 16 px tiles, 64 light indices per tile.
+struct TileCb { Mat4 viewProj; Vec4 screen; Vec4 info; }; // info: tilesX, tilesY, lightCount, proj[1][1]
+static constexpr UInt32 kTileLightCap = 64;
+static constexpr UInt32 kMaxTiles = 240 * 135;
 struct RenderSubsystem::RenderBackend {
 	D::RefCntAutoPtr<D::IEngineFactory> factory;
 	D::RefCntAutoPtr<D::IRenderDevice>  device;
@@ -1208,6 +1275,9 @@ struct RenderSubsystem::RenderBackend {
 	// dummy keeps the binding satisfied.
 	if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_LocalShadowMap"))
 		v->Set(localShadowSRV ? localShadowSRV : srv, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+	if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_PIXEL, "Tile")) v->Set(tileInfoCB, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+	if (tileCountSRV) if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_TileLightCount")) v->Set(tileCountSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+	if (tileIdxSRV) if (auto* v = srb->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_TileLightIndices")) v->Set(tileIdxSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 }
 
 	/// @brief Fill the frame constants the shaders derive lighting from.
@@ -1273,6 +1343,12 @@ struct RenderSubsystem::RenderBackend {
 	/// The spot light shadow array, bound to the material SRB by bindShadow().
 	D::ITextureView* localShadowSRV = nullptr;
 	Vector<LightHandle> activeLights;
+	// ---- tiled lighting (Forward+) ----
+	D::RefCntAutoPtr<D::IBuffer> tileCountBuf, tileIdxBuf, tileCB, tileInfoCB;
+	D::RefCntAutoPtr<D::IBufferView> tileCountSRV, tileIdxSRV, tileCountUAV, tileIdxUAV;
+	D::RefCntAutoPtr<D::IShader> tileShader;
+	D::RefCntAutoPtr<D::IPipelineState> tilePso;
+	D::RefCntAutoPtr<D::IShaderResourceBinding> tileSrb;
 
 	D::RefCntAutoPtr<D::IBuffer> frameCB, lightCB, instanceCB, bboardVB, bboardIB;
 	UInt64 fn = 0; UInt32 dc = 0; bool ok = false; bool wireframe = false;
@@ -1517,6 +1593,27 @@ struct RenderSubsystem::RenderBackend {
 		}
 		{ D::BufferDesc bd; bd.Name = "FrameCB"; bd.Size = sizeof(FrameConstants); bd.BindFlags = D::BIND_UNIFORM_BUFFER; bd.Usage = D::USAGE_DYNAMIC; bd.CPUAccessFlags = D::CPU_ACCESS_WRITE; device->CreateBuffer(bd, nullptr, &frameCB); }
 		{ D::BufferDesc bd; bd.Name = "LightCB"; bd.Size = sizeof(LightConstants); bd.BindFlags = D::BIND_UNIFORM_BUFFER; bd.Usage = D::USAGE_DYNAMIC; bd.CPUAccessFlags = D::CPU_ACCESS_WRITE; device->CreateBuffer(bd, nullptr, &lightCB); memset(&lcBuf, 0, sizeof(lcBuf)); }
+	{
+		// Tiled lighting buffers: per-tile light counts and indices (see g_TileLightCS).
+		D::BufferDesc tbd; tbd.Name = "TileLightCount"; tbd.BindFlags = D::BIND_SHADER_RESOURCE | D::BIND_UNORDERED_ACCESS; tbd.Mode = D::BUFFER_MODE_STRUCTURED; tbd.ElementByteStride = 4; tbd.Usage = D::USAGE_DEFAULT;
+		tbd.Size = (D::Uint64)kMaxTiles * sizeof(UInt32);
+		device->CreateBuffer(tbd, nullptr, &tileCountBuf);
+		tbd.Name = "TileLightIndices"; tbd.Size = (D::Uint64)kMaxTiles * kTileLightCap * sizeof(UInt32);
+		device->CreateBuffer(tbd, nullptr, &tileIdxBuf);
+		if (tileCountBuf) { tileCountSRV = tileCountBuf->GetDefaultView(D::BUFFER_VIEW_SHADER_RESOURCE); tileCountUAV = tileCountBuf->GetDefaultView(D::BUFFER_VIEW_UNORDERED_ACCESS); }
+		if (tileIdxBuf) { tileIdxSRV = tileIdxBuf->GetDefaultView(D::BUFFER_VIEW_SHADER_RESOURCE); tileIdxUAV = tileIdxBuf->GetDefaultView(D::BUFFER_VIEW_UNORDERED_ACCESS); }
+		D::BufferDesc cbd; cbd.Name = "TileCB"; cbd.Size = sizeof(TileCb); cbd.BindFlags = D::BIND_UNIFORM_BUFFER; cbd.Usage = D::USAGE_DYNAMIC; cbd.CPUAccessFlags = D::CPU_ACCESS_WRITE;
+		device->CreateBuffer(cbd, nullptr, &tileCB);
+		D::BufferDesc tinfo; tinfo.Name = "TileInfoCB"; tinfo.Size = 16; tinfo.BindFlags = D::BIND_UNIFORM_BUFFER; tinfo.Usage = D::USAGE_DYNAMIC; tinfo.CPUAccessFlags = D::CPU_ACCESS_WRITE;
+		device->CreateBuffer(tinfo, nullptr, &tileInfoCB);
+		D::ShaderCreateInfo sci; sci.Desc.Name = "TileLightCS"; sci.Desc.ShaderType = D::SHADER_TYPE_COMPUTE; sci.EntryPoint = "main"; sci.SourceLanguage = D::SHADER_SOURCE_LANGUAGE_HLSL; sci.Source = g_TileLightCS; sci.SourceLength = (D::Uint32)strlen(g_TileLightCS);
+		device->CreateShader(sci, &tileShader);
+		if (tileShader) {
+			D::ComputePipelineStateCreateInfo pci; pci.PSODesc.Name = "TileLightPSO"; pci.PSODesc.PipelineType = D::PIPELINE_TYPE_COMPUTE; pci.PSODesc.ResourceLayout.DefaultVariableType = D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE; pci.pCS = tileShader;
+			device->CreateComputePipelineState(pci, &tilePso);
+		}
+		if (tilePso) tilePso->CreateShaderResourceBinding(&tileSrb, true);
+	}
 		{ D::BufferDesc bd; bd.Name = "InstCB"; bd.Size = sizeof(Mat4) * MaxInstances; bd.BindFlags = D::BIND_VERTEX_BUFFER; bd.Usage = D::USAGE_DEFAULT; device->CreateBuffer(bd, nullptr, &instanceCB); }
 		// Create PBR PSOs, then fix up shadow vars on all four
 		{ PipelineStateDesc pd; pd.name = "DefPSO"; pd.vs = defVS; pd.ps = defPS; auto r = mkPSO(pd, false, false, true); if (r.isErr()) return r.error(); defPSO = r.value(); }
@@ -1569,6 +1666,9 @@ struct RenderSubsystem::RenderBackend {
 					{D::SHADER_TYPE_PIXEL, "g_ShadowMap", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 					{D::SHADER_TYPE_PIXEL, "g_ShadowMapDepth", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 					{D::SHADER_TYPE_PIXEL, "g_LocalShadowMap", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+{D::SHADER_TYPE_PIXEL, "g_TileLightCount", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+{D::SHADER_TYPE_PIXEL, "g_TileLightIndices", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+{D::SHADER_TYPE_PIXEL, "Tile", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 					// Pinned to the pixel stage so it matches its immutable sampler (see
 					// the same note in mkPSO).
 					{D::SHADER_TYPE_PIXEL, "g_SkyEnv", D::SHADER_RESOURCE_VARIABLE_TYPE_STATIC},
@@ -1989,6 +2089,9 @@ struct RenderSubsystem::RenderBackend {
 			// march (no immutable sampler: it is read with Load).
 			{D::SHADER_TYPE_PIXEL, "g_ShadowMapDepth", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 			{D::SHADER_TYPE_PIXEL, "g_LocalShadowMap", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+{D::SHADER_TYPE_PIXEL, "g_TileLightCount", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+{D::SHADER_TYPE_PIXEL, "g_TileLightIndices", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+{D::SHADER_TYPE_PIXEL, "Tile", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 			// Explicit, and deliberately not left to DefaultVariableMergeStages: an
 			// automatically detected resource is merged across the default stages
 			// (VERTEX|PIXEL here), and Diligent then rejects the PIXEL-only immutable
@@ -2202,6 +2305,27 @@ static Vec4 objectMetallicRough(const MaterialDesc& d, bool useOrmAsAo, F32 aoOv
 			ctx->SetRenderTargets(2, rts, d, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 			float cc2[] = { 0.0f, 0.0f, 0.0f, 0.0f };
 			ctx->ClearRenderTarget(r2, cc2, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+		}
+		// ---- tiled lighting: build this frame's per-tile light lists ----------------------
+		if (tilePso && tileSrb && tileCB && tileCountUAV && tileIdxUAV) {
+			const UInt32 sw = (UInt32)sc->GetDesc().Width, sh = (UInt32)sc->GetDesc().Height;
+			const UInt32 tilesX = (sw + 15u) / 16u, tilesY = (sh + 15u) / 16u;
+			if (sw > 0 && sh > 0 && tilesX * tilesY <= kMaxTiles) {
+				TileCb tc; tc.viewProj = cam.proj * cam.view;
+				tc.screen = Vec4((F32)sw, (F32)sh, 1.0f / (F32)sw, 1.0f / (F32)sh);
+				tc.info = Vec4((F32)tilesX, (F32)tilesY, (F32)activeLights.size(), (F32)fabs(cam.proj[1][1]));
+				{ UInt32 ti[4] = { tilesX, tilesY, 16u, 0u }; void* m = nullptr; ctx->MapBuffer(tileInfoCB, D::MAP_WRITE, D::MAP_FLAG_DISCARD, m); if (m) { memcpy(m, ti, sizeof(ti)); ctx->UnmapBuffer(tileInfoCB, D::MAP_WRITE); } }
+				{ void* m = nullptr; ctx->MapBuffer(tileCB, D::MAP_WRITE, D::MAP_FLAG_DISCARD, m); if (m) { memcpy(m, &tc, sizeof(tc)); ctx->UnmapBuffer(tileCB, D::MAP_WRITE); } }
+				{ void* m = nullptr; ctx->MapBuffer(lightCB, D::MAP_WRITE, D::MAP_FLAG_DISCARD, m); if (m) { memcpy(m, &lcBuf, sizeof(lcBuf)); ctx->UnmapBuffer(lightCB, D::MAP_WRITE); } }
+				if (auto* v = tileSrb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "TileCB")) v->Set(tileCB);
+				if (auto* v = tileSrb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "Lights")) v->Set(lightCB);
+				if (auto* v = tileSrb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_TileLightCount")) v->Set(tileCountUAV);
+				if (auto* v = tileSrb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_TileLightIndices")) v->Set(tileIdxUAV);
+				ctx->SetPipelineState(tilePso);
+				ctx->CommitShaderResources(tileSrb, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+				D::DispatchComputeAttribs da; da.ThreadGroupCountX = tilesX; da.ThreadGroupCountY = tilesY; da.ThreadGroupCountZ = 1;
+				ctx->DispatchCompute(da);
+			}
 		}
 	}
 

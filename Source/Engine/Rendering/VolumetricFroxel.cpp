@@ -76,7 +76,7 @@ cbuffer VolCB : register(b0)
     float4   g_LightCount;    // x = number of local lights
     // Same packed layout the shading shaders use: CI = (colour, intensity), DT = (dir, type),
     // PR = (pos, range), CA = (inner cone, outer cone).
-    float4   g_Lights[4 * 8];
+    float4   g_Lights[4 * 64];
     float4   g_LocalShadow;   // x = enabled, y = steps
     float4   g_NoiseParams;   // x = strength, y = scale, z = time
     float4x4 g_LocalShadowVP[12]; // world -> that light's shadow UV/depth (LightData::CA.z + face)
@@ -142,7 +142,7 @@ float SliceDistance(float sliceIndex, float nearDist, float farDist, float slice
     return nearDist * pow(k, saturate(sliceIndex / max(slices, 1.0)));
 }
 
-#define MAX_LIGHTS 8
+#define MAX_LIGHTS 64
 
 // Spot light occlusion: project the sample into the light's slice and compare. The slice index
 // comes from LightData::CA.z (-1 when the light has no shadow map).
@@ -430,7 +430,7 @@ struct VolCBData {
 	Vec4 skyCorners[8];
 	Vec4 froxelParams;   // x = slices, y = near, z = tile size, w = maxDistance
 	Vec4 lightCount;     // x = number of local lights
-	Vec4 lights[32];     // 8 lights x 4 vec4, the same packing the shading shaders use
+	Vec4 lights[256];    // 64 lights x 4 vec4, the same packing the shading shaders use
 	Vec4 localShadow;    // x = enabled, y = steps
 	Vec4 noiseParams;
 	Mat4 localShadowVP[4];
@@ -715,7 +715,7 @@ Result<void, CoreError> FroxelBackend::render(const VolumetricInput& input, cons
 	for (int i = 0; i < 8; ++i) cb.skyCorners[i] = input.skyCorners[i];
 	cb.froxelParams = Vec4((F32)cfg.froxelSlices, kNearDistance, (F32)kTileSize, cfg.maxDistance);
 	// Local lights: the first eight as the shading paths packed them (CI/DT/PR/CA per light).
-	const UInt32 lightCount = std::min<UInt32>(input.lightCount, 8u);
+	const UInt32 lightCount = std::min<UInt32>(input.lightCount, 64u);
 	cb.lightCount = Vec4((F32)lightCount, 0.0f, 0.0f, 0.0f);
 	cb.localShadow = Vec4(cfg.localLightShadows ? 1.0f : 0.0f, (F32)cfg.localShadowSteps, cfg.debugMode == 4u ? 1.0f : 0.0f, 0.0f);
 	cb.noiseParams = Vec4(cfg.noiseStrength, cfg.noiseScale, std::fmod(input.timeSec * cfg.noiseSpeed, 64.0f), 0.0f);

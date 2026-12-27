@@ -82,7 +82,8 @@ $sources = @{
         @{ name = 'g_PS_SkyboxCube';    profile = 'ps_6_5' },
         @{ name = 'g_PS';               profile = 'ps_6_5' },
         @{ name = 'g_PS_GBuffer';       profile = 'ps_6_5' },
-        @{ name = 'g_ResolveCS';        profile = 'cs_6_5'; entry = 'CSMain' }
+        @{ name = 'g_ResolveCS';        profile = 'cs_6_5'; entry = 'CSMain' },
+        @{ name = 'g_TileLightCS';      profile = 'cs_6_5' }
     )
 }
 

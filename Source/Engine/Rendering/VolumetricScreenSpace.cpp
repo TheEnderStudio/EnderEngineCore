@@ -70,13 +70,13 @@ cbuffer VolCB : register(b0)
     float4   g_Quality;       // x = steps, y = sunShafts, z = time, w = ambient strength
     float4   g_SkyCorners[8];
     float4   g_LightCount;    // x = number of local lights
-    float4   g_Lights[4 * 8]; // 8 lights x (CI, DT, PR, CA), the shading shaders' packing
+    float4   g_Lights[4 * 64]; // 64 lights x (CI, DT, PR, CA), the shading shaders' packing
     float4   g_LocalShadow;   // x = enabled, y = steps
     float4   g_NoiseParams;   // x = strength, y = scale, z = time
     float4x4 g_LocalShadowVP[12]; // world -> that light's shadow UV/depth (LightData::CA.z + face)
 };
 
-#define MAX_LIGHTS 8
+#define MAX_LIGHTS 64
 
 // Spot light occlusion: project the sample into the light's slice and compare. The slice index
 // comes from LightData::CA.z (-1 when the light has no shadow map).
@@ -385,7 +385,7 @@ struct VolCBData {
 	Vec4 quality;
 	Vec4 skyCorners[8];
 	Vec4 lightCount;
-	Vec4 lights[32];
+	Vec4 lights[256];
 	Vec4 localShadow;
 	Vec4 noiseParams;
 	Mat4 localShadowVP[4];
@@ -638,7 +638,7 @@ Result<void, CoreError> ScreenSpaceBackend::render(const VolumetricInput& input,
 	cb.fogParams = Vec4(cfg.density, cfg.baseHeight, cfg.heightScale, cfg.anisotropy);
 	cb.quality = Vec4((F32)cfg.steps, cfg.sunShafts ? 1.0f : 0.0f, std::fmod(input.timeSec, 64.0f), input.ambient.w);
 	for (int i = 0; i < 8; ++i) cb.skyCorners[i] = input.skyCorners[i];
-	const UInt32 localLights = std::min<UInt32>(input.lightCount, 8u);
+	const UInt32 localLights = std::min<UInt32>(input.lightCount, 64u);
 	cb.lightCount = Vec4((F32)localLights, 0.0f, 0.0f, 0.0f);
 	cb.localShadow = Vec4(cfg.localLightShadows ? 1.0f : 0.0f, (F32)cfg.localShadowSteps, cfg.debugMode == 4u ? 1.0f : 0.0f, 0.0f);
 	cb.noiseParams = Vec4(cfg.noiseStrength, cfg.noiseScale, std::fmod(input.timeSec * cfg.noiseSpeed, 64.0f), 0.0f);

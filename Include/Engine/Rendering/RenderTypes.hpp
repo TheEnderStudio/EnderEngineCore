@@ -319,7 +319,10 @@ struct ModelLoadResult { Vector<MeshHandle> meshes; Vector<MaterialHandle> mater
 // ---------------------------------------------------------------------------
 
 /// @brief Maximum number of lights supported in the constant buffer.
-static constexpr UInt32 MaxLights = 8;
+static constexpr UInt32 MaxLights = 64;
+/// Tiled lighting: screen tile edge in pixels and the per-tile light index capacity.
+static constexpr UInt32 TileSize = 16;
+static constexpr UInt32 MaxTileLights = 64;
 
 /// @brief Per-frame constant buffer (view-projection, camera position, ambient light).
 /// Slices in the local light shadow array, and the matching matrix slots. A spot light uses

@@ -1,4 +1,4 @@
-#include <Engine/Core/Core.hpp>
+﻿#include <Engine/Core/Core.hpp>
 #include <Engine/Core/Log.hpp>
 #include <Engine/Core/Extension.hpp>
 #include <Engine/Core/Crash.h>
@@ -374,6 +374,14 @@ float4 main(PSIn i) : SV_TARGET {
 		testLight.outerCone = cosf(glm::radians(25.0f));
 		if (auto lr = renderer.createLight(testLight); lr.isOk()) testLightHandle = lr.value();
 	}
+	// ---- tiled lighting test: 20 point lights on a grid (the old cap was 8) ------------
+	// Created on first enable only: while off they cost nothing (no extra per-tile or per-froxel
+	// light work); the default is off so the baseline scene stays as it was.
+	const int kExtraCols = 5;
+	const int kExtraRows = 4;
+	Vector<LightHandle> extraLightHandles;
+	Vector<LightDesc> extraLightDescs;
+	bool extraLightsEnabled = false;
 	// State the DebugUI edits; applied to the light and its marker every frame.
 	bool testLightEnabled = true;
 	bool testLightSpot = true; // a spot by default: its cone has a shadow map
@@ -1335,9 +1343,9 @@ HALT
 		// lost its shadow is white in mode 1; the other two modes say why.
 		{
 			static int shadowDebugMode = 0;
-			static const char* kShadowDebugNames[] = { "Off", "Shadow Term", "Cascade", "Map UV" };
+			static const char* kShadowDebugNames[] = { "Off", "Shadow Term", "Cascade", "Map UV", "Tile Lights" };
 			if (debugUI.button(fmt::format("Shadow Debug: {}", kShadowDebugNames[shadowDebugMode]).c_str())) {
-				shadowDebugMode = (shadowDebugMode + 1) % 4;
+				shadowDebugMode = (shadowDebugMode + 1) % 5;
 				renderer.setShadowDebug(shadowDebugMode);
 			}
 		}
@@ -1510,6 +1518,7 @@ HALT
 		{
 			bool changed = false;
 			if (debugUI.checkbox("Test Light Enabled", &testLightEnabled)) changed = true;
+	changed |= debugUI.checkbox("Extra Tiled Lights (20)", &extraLightsEnabled);
 			if (debugUI.checkbox("Test Light Spot", &testLightSpot)) changed = true;
 			if (debugUI.checkbox("Test Light Orbit", &testLightOrbit)) changed = true;
 			changed |= debugUI.sliderFloat("Light Intensity", &testLightIntensity, 0.0f, 60.0f);
@@ -1838,6 +1847,31 @@ HALT
 		tl.dir = glm::normalize(Vec3(0.25f, -1.0f, -0.25f));
 		if (testLightHandle.isValid()) renderer.updateLight(testLightHandle, tl);
 		testLight = tl;
+	// ---- tiled lighting test lights: created on first enable, intensity zeroed while off -----
+	if (extraLightsEnabled && extraLightHandles.empty()) {
+		static const Vec3 palette[5] = {
+			Vec3(1.0f, 0.25f, 0.2f), Vec3(1.0f, 0.65f, 0.15f), Vec3(0.3f, 1.0f, 0.35f),
+			Vec3(0.2f, 0.6f, 1.0f), Vec3(0.75f, 0.35f, 1.0f) };
+		for (int row = 0; row < kExtraRows; ++row) {
+			for (int col = 0; col < kExtraCols; ++col) {
+				LightDesc l;
+				l.type = LightType::Point;
+				l.pos = Vec3(col * 5.0f, -13.0f, 10.0f + row * 5.0f);
+				l.color = palette[col];
+				l.intensity = 8.0f;
+				l.range = 14.0f;
+				if (auto lr = renderer.createLight(l); lr.isOk()) {
+					extraLightHandles.push_back(lr.value());
+					extraLightDescs.push_back(l);
+				}
+			}
+		}
+	}
+	for (size_t i = 0; i < extraLightHandles.size(); ++i) {
+		LightDesc el = extraLightDescs[i];
+		el.intensity = extraLightsEnabled ? el.intensity : 0.0f;
+		renderer.updateLight(extraLightHandles[i], el);
+	}
 	}
 
 		fly.update(input, dt, &physicsBodies);
