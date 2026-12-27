@@ -1,4 +1,4 @@
-#include <Rendering/RenderSubsystem.hpp>
+﻿#include <Rendering/RenderSubsystem.hpp>
 #include <Core/Log.hpp>
 #include <Core/Crash.h>
 #include <Core/Allocation.hpp>
@@ -1421,7 +1421,7 @@ struct RenderSubsystem::RenderBackend {
 	/// texture; aoOverride < 1 replaces the sampled occlusion outright, which is how the
 	/// ambient occlusion path can be checked on assets that carry none.
 	bool useOrmAsAo = false;
-	F32  aoOverride = 1.0f;
+	F32  aoOverride = 0.9f;
 	/// Cube-map orientation fixes (see envFaceMatrix): which mirrors the built
 	/// environment needs so that it matches the visible sky. Kept as data rather than
 	/// as a correction baked into the face table, so the convention can be re-dialled

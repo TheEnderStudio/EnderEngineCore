@@ -169,22 +169,19 @@ float4 main(PSIn i) : SV_TARGET { float3 c=g_In.Sample(g_In_sampler,i.UV).rgb; f
 
 static const char* g_BlurPS = R"(
 Texture2D g_In : register(t0); SamplerState g_In_sampler : register(s0);
-cbuffer BP : register(b0) { float2 g_TS; float2 _p; };
+cbuffer BP : register(b0) { float2 g_TS; float2 _p; };   // one-tap step in UV (direction * spacing)
 struct PSIn { float4 Pos : SV_POSITION; float2 UV : TEXCOORD0; };
 float4 main(PSIn i) : SV_TARGET {
-    float2 t=g_TS; float3 c=0;
-    c+=g_In.Sample(g_In_sampler,i.UV+float2(-t.x,-t.y)).rgb*0.0625;
-    c+=g_In.Sample(g_In_sampler,i.UV+float2(0,-t.y)).rgb*0.125;
-    c+=g_In.Sample(g_In_sampler,i.UV+float2(t.x,-t.y)).rgb*0.0625;
-    c+=g_In.Sample(g_In_sampler,i.UV+float2(-t.x,0)).rgb*0.125;
-    c+=g_In.Sample(g_In_sampler,i.UV).rgb*0.25;
-    c+=g_In.Sample(g_In_sampler,i.UV+float2(t.x,0)).rgb*0.125;
-    c+=g_In.Sample(g_In_sampler,i.UV+float2(-t.x,t.y)).rgb*0.0625;
-    c+=g_In.Sample(g_In_sampler,i.UV+float2(0,t.y)).rgb*0.125;
-    c+=g_In.Sample(g_In_sampler,i.UV+float2(t.x,t.y)).rgb*0.0625;
-    return float4(c,1.0);
-}
-)";
+    // 9-tap Gaussian along one axis (sigma = 2 taps). Run once horizontally and once vertically
+    // per iteration; the caller ping-pongs bloomTex <-> blurTex.
+    static const float w[5] = { 0.2270270, 0.1945946, 0.1216216, 0.0540540, 0.0162162 };
+    float3 c = g_In.Sample(g_In_sampler, i.UV).rgb * w[0];
+    for (int k = 1; k < 5; ++k) {
+        c += g_In.Sample(g_In_sampler, i.UV + g_TS * (float)k).rgb * w[k];
+        c += g_In.Sample(g_In_sampler, i.UV - g_TS * (float)k).rgb * w[k];
+    }
+    return float4(c, 1.0);
+})";
 
 struct PostProcessSubsystem::Impl {
 	D::RefCntAutoPtr<D::IRenderDevice>  dev;
@@ -296,6 +293,7 @@ struct PostProcessSubsystem::Impl {
 			D::ImmutableSamplerDesc im[] = {{D::SHADER_TYPE_PIXEL,"g_In",smp}};
 			psoBright.Release();
 		auto ci = basePSO("BrightPSO",vs,ps,EE_ARRAY_SIZE(vv),vv,im,EE_ARRAY_SIZE(im));
+	ci.GraphicsPipeline.RTVFormats[0]=D::TEX_FORMAT_RGBA16_FLOAT; // bloom intermediates are RGBA16F
 			dev->CreateGraphicsPipelineState(ci, &psoBright);
 			D::BufferDesc bd; bd.Name="bCB"; bd.Size=16; bd.BindFlags=D::BIND_UNIFORM_BUFFER; bd.Usage=D::USAGE_DYNAMIC; bd.CPUAccessFlags=D::CPU_ACCESS_WRITE;
 			cbBloom.Release();
@@ -310,6 +308,7 @@ struct PostProcessSubsystem::Impl {
 			D::ImmutableSamplerDesc im[] = {{D::SHADER_TYPE_PIXEL,"g_In",smp}};
 			psoBlur.Release();
 		auto ci = basePSO("BlurPSO",vs,ps,EE_ARRAY_SIZE(vv),vv,im,EE_ARRAY_SIZE(im));
+	ci.GraphicsPipeline.RTVFormats[0]=D::TEX_FORMAT_RGBA16_FLOAT; // bloom intermediates are RGBA16F
 			dev->CreateGraphicsPipelineState(ci, &psoBlur);
 			D::BufferDesc bd; bd.Name="blCB"; bd.Size=16; bd.BindFlags=D::BIND_UNIFORM_BUFFER; bd.Usage=D::USAGE_DYNAMIC; bd.CPUAccessFlags=D::CPU_ACCESS_WRITE;
 			cbBlur.Release();
@@ -337,31 +336,49 @@ struct PostProcessSubsystem::Impl {
 		// mapping. Bloom intermediates stay 8-bit.
 		makeTex(hdrTex,hdrRTV,hdrSRV, msaaSamples, D::TEX_FORMAT_RGBA16_FLOAT);
 		makeTex(resTex,resRTV,resSRV, 1, D::TEX_FORMAT_RGBA16_FLOAT);
-		makeTex(bloomTex,bloomRTV,bloomSRV, 1, D::TEX_FORMAT_RGBA8_UNORM_SRGB);
-		makeTex(blurTex,blurRTV,blurSRV, 1, D::TEX_FORMAT_RGBA8_UNORM_SRGB);
-		if(srbTM){auto*pv=srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL,"g_HDR");if(pv)pv->Set(resSRV,D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);pv=srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL,"g_Bloom");if(pv)pv->Set(blurSRV,D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);}
+		makeTex(bloomTex,bloomRTV,bloomSRV, 1, D::TEX_FORMAT_RGBA16_FLOAT);
+		makeTex(blurTex,blurRTV,blurSRV, 1, D::TEX_FORMAT_RGBA16_FLOAT);
+		if(srbTM){auto*pv=srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL,"g_HDR");if(pv)pv->Set(resSRV,D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);pv=srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL,"g_Bloom");if(pv)pv->Set(bloomSRV,D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);}
 		if(srbBright){auto*pv=srbBright->GetVariableByName(D::SHADER_TYPE_PIXEL,"g_In");if(pv)pv->Set(resSRV,D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);}
 		if(srbBlur){auto*pv=srbBlur->GetVariableByName(D::SHADER_TYPE_PIXEL,"g_In");if(pv)pv->Set(bloomSRV,D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);}
 	}
 
 	void exeBloom() {
-		auto* rtvP = blurRTV.RawPtr();
 		if(!cfg.bloom.enabled) {
-			float cc[]={0,0,0,1}; ctx->SetRenderTargets(1,&rtvP,nullptr,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-			ctx->ClearRenderTarget(rtvP,cc,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION); return;
+			auto* rtv = bloomRTV.RawPtr();
+			float cc[]={0,0,0,1}; ctx->SetRenderTargets(1,&rtv,nullptr,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+			ctx->ClearRenderTarget(rtv,cc,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION); return;
 		}
 		{ float t=cfg.bloom.threshold; void*m=nullptr; ctx->MapBuffer(cbBloom,D::MAP_WRITE,D::MAP_FLAG_DISCARD,m);
 		  if(m){float b[4]={t,0,0,0}; memcpy(m,b,16); ctx->UnmapBuffer(cbBloom,D::MAP_WRITE);} }
+		D::DrawAttribs da; da.NumVertices=3; da.Flags=D::DRAW_FLAG_VERIFY_ALL;
 		auto* brP=bloomRTV.RawPtr();
 		ctx->SetRenderTargets(1,&brP,nullptr,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 		ctx->SetPipelineState(psoBright); ctx->CommitShaderResources(srbBright,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-		D::DrawAttribs da; da.NumVertices=3; da.Flags=D::DRAW_FLAG_VERIFY_ALL; ctx->Draw(da);
-		{ float ts[2]={cfg.bloom.radius/(float)w,cfg.bloom.radius/(float)h}; void*m=nullptr;
-		  ctx->MapBuffer(cbBlur,D::MAP_WRITE,D::MAP_FLAG_DISCARD,m);
-		  if(m){memcpy(m,ts,8); ctx->UnmapBuffer(cbBlur,D::MAP_WRITE);} }
-		ctx->SetRenderTargets(1,&rtvP,nullptr,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-		ctx->SetPipelineState(psoBlur); ctx->CommitShaderResources(srbBlur,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 		ctx->Draw(da);
+
+		// Real bloom: separable 9-tap Gaussian, H then V per iteration, ping-ponging
+		// bloomTex <-> blurTex. cfg.bloom.radius is the tap spacing in screen pixels; two
+		// iterations widen the glow further.
+		auto setBlurInput = [&](D::ITextureView* srv) {
+			if (auto* v = srbBlur->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_In")) v->Set(srv, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+		};
+		const int iterations = 2;
+		for (int it = 0; it < iterations; ++it) {
+			setBlurInput(bloomSRV);
+			{ float ts[2]={cfg.bloom.radius/(float)w, 0.0f}; void*m=nullptr; ctx->MapBuffer(cbBlur,D::MAP_WRITE,D::MAP_FLAG_DISCARD,m); if(m){memcpy(m,ts,8); ctx->UnmapBuffer(cbBlur,D::MAP_WRITE);} }
+			auto* rtvH=blurRTV.RawPtr();
+			ctx->SetRenderTargets(1,&rtvH,nullptr,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+			ctx->SetPipelineState(psoBlur); ctx->CommitShaderResources(srbBlur,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+			ctx->Draw(da);
+			setBlurInput(blurSRV);
+			{ float ts[2]={0.0f, cfg.bloom.radius/(float)h}; void*m=nullptr; ctx->MapBuffer(cbBlur,D::MAP_WRITE,D::MAP_FLAG_DISCARD,m); if(m){memcpy(m,ts,8); ctx->UnmapBuffer(cbBlur,D::MAP_WRITE);} }
+			auto* rtvV=bloomRTV.RawPtr();
+			ctx->SetRenderTargets(1,&rtvV,nullptr,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+			ctx->CommitShaderResources(srbBlur,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+			ctx->Draw(da);
+		}
+		setBlurInput(bloomSRV);
 	}
 };
 

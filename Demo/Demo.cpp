@@ -779,7 +779,7 @@ taa.initialize();
 	AudioSubsystem audio;
 	audio.initialize();
 
-	// Collision audio: any dynamic↔static contact plays Collision.wav at contact point
+	// Collision audio: any dynamic鈫攕tatic contact plays Collision.wav at contact point
 	Object physicsObj;
 	physicsWorld.registerObject(physicsObj);
 	auto subId = physicsWorld.subscribe<PhysicsContactEvent>(physicsObj, [&](const PhysicsContactEvent& e) {
@@ -1028,108 +1028,75 @@ HALT
 	static float sunColorG = 0.98f;
 	static float sunColorB = 0.9f;
 	debugUI.subscribe<DebugUIRenderEvent>(debugUIObj, [&](const DebugUIRenderEvent&) {
+	{
 		debugUI.beginWindow("Environment");
 		debugUI.sliderFloat("Sun Intensity", &sunIntensity, 0.1f, 20.0f);
 		debugUI.sliderFloat("Sun Color R", &sunColorR, 0, 1.0f);
 		debugUI.sliderFloat("Sun Color G", &sunColorG, 0, 1.0f);
 		debugUI.sliderFloat("Sun Color B", &sunColorB, 0, 1.0f);
 		debugUI.endWindow();
-		debugUI.beginWindow("Post-Process Settings");
-		bool changed = false;
-		bool customChanged = false;
-		checkIfChanged<F32>(ppCfg.toneMap.exposure, changed, [&](F32& v) { debugUI.sliderFloat("Exposure", &v, 0.1f, 5.0f); });
-		checkIfChanged<F32>(ppCfg.toneMap.vignette, changed, [&](F32& v) { debugUI.sliderFloat("Vignette", &v, 0, 1.0f); });
-		checkIfChanged<F32>(ppCfg.toneMap.saturation, changed, [&](F32& v) { debugUI.sliderFloat("Saturation", &v, 0, 2.0f); });
-		checkIfChanged<F32>(ppCfg.toneMap.contrast, changed, [&](F32& v) { debugUI.sliderFloat("Contrast", &v, 0.5f, 2.0f); });
-		checkIfChanged<bool>(ppCfg.bloom.enabled, changed, [&](bool& v) { String str = fmt::format("Bloom: {}", v ? "ON" : "OFF"); if (debugUI.button(str.c_str())) { v = !v; } });
-		checkIfChanged<F32>(ppCfg.bloom.intensity, changed, [&](F32& v) { debugUI.sliderFloat("Bloom Intensity", &v, 0, 2.0f); });
-		checkIfChanged<F32>(ppCfg.bloom.radius, changed, [&](F32& v) { debugUI.sliderFloat("Bloom Radius", &v, 0, 8.0f); });
-		debugUI.text("MSAA: {}x", (int)ppCfg.sampleCount);
-		checkIfChanged<String>(ppCfg.customShader, customChanged, [&](String& v) { String str = fmt::format("Custom: {}", v.empty() ? "OFF" : "ON"); if (debugUI.button(str.c_str())) { v = v.empty() ? g_CustomPS : ""; } });
-		if (debugUI.button("Reset")) {
-			ppCfg.toneMap.exposure = 1.0f; ppCfg.toneMap.gamma = 2.2f;
-			ppCfg.toneMap.vignette = 0; ppCfg.toneMap.saturation = 1.0f;
-			ppCfg.bloom.enabled = true; ppCfg.bloom.intensity = 0.5f;
-			ppCfg.bloom.radius = 0.01f; ppCfg.customShader = "";
-			changed = true;
-			customChanged = true;
+	}
+	{
+		debugUI.beginWindow("Sky");
+	static const char* skyNames[] = { "Day", "Sunset", "Night", "Texture", "Physical" };
+	const int kPhysicalMode = skyCubeTexHandle.isValid() ? 4 : 3;
+	const int totalModes = kPhysicalMode + 1;
+	static float skyPhysTurbidity = 2.0f, skyPhysIntensity = 100.0f, skyPhysRayleigh = 1.0f, skyPhysMieG = 0.76f;
+	auto skySunDir = [&]() {
+		// sunDir (LightDesc::dir) points TOWARDS the light; the physical sky wants the direction
+		// TO the sun, i.e. the negated vector.
+		return glm::normalize(Vec3(-cos(glm::radians(sunYaw)) * cos(glm::radians(sunPitch)),
+			sin(glm::radians(sunPitch)), -sin(glm::radians(sunYaw)) * cos(glm::radians(sunPitch))));
+	};
+	auto applyPhysicalSky = [&]() {
+		RenderSubsystem::SkyboxDesc psd;
+		psd.physicalSky = true;
+		psd.sunDir = skySunDir();
+		psd.skyIntensity = skyPhysIntensity;
+		psd.turbidity = skyPhysTurbidity;
+		psd.rayleighScale = skyPhysRayleigh;
+		psd.mieAnisotropy = skyPhysMieG;
+		renderer.setSkybox(psd);
+	};
+	if (debugUI.button(fmt::format("Sky: {}", skyNames[s_skyMode]).c_str())) {
+		s_skyMode = (s_skyMode + 1) % totalModes;
+		if (s_skyMode == kPhysicalMode) {
+			applyPhysicalSky();
 		}
-		if (changed || customChanged) {
-			postProcess.setConfig(ppCfg);
+		else {
+			RenderSubsystem::SkyboxDesc sd;
+			if (s_skyMode == 3) {
+				sd.skyCubeTex = skyCubeTexHandle;
+			}
+			else if (s_skyMode == 0) {
+				// Day: blue top, gray horizon
+				for (int i = 0; i < 4; i++) s_skyCorners[i] = Vec4(0.3f + (i & 1) * 0.1f, 0.5f + (i & 2) * 0.05f, 0.9f + ((i >> 1) & 1) * 0.05f, 1);
+				for (int i = 4; i < 8; i++) s_skyCorners[i] = Vec4(0.5f, 0.55f, 0.6f, 1);
+				memcpy(sd.corners, s_skyCorners, sizeof(s_skyCorners));
+			}
+			else if (s_skyMode == 1) {
+				// Sunset: orange top, dark purple horizon
+				for (int i = 0; i < 4; i++) s_skyCorners[i] = Vec4(0.9f, 0.4f + ((i & 2) >> 1) * 0.15f, 0.15f + ((i >> 1) & 1) * 0.1f, 1);
+				for (int i = 4; i < 8; i++) s_skyCorners[i] = Vec4(0.3f, 0.15f, 0.25f, 1);
+				memcpy(sd.corners, s_skyCorners, sizeof(s_skyCorners));
+			}
+			else {
+				// Night: dark blue top, black bottom
+				for (int i = 0; i < 4; i++) s_skyCorners[i] = Vec4(0.05f, 0.05f, 0.2f + (i & 1) * 0.05f, 1);
+				for (int i = 4; i < 8; i++) s_skyCorners[i] = Vec4(0.02f, 0.02f, 0.05f, 1);
+				memcpy(sd.corners, s_skyCorners, sizeof(s_skyCorners));
+			}
+			renderer.setSkybox(sd);
 		}
-		if (customChanged) {
-			postProcess.setCustomShader(ppCfg.customShader);
-			postProcess.rebuildPSO();
-		}
-		debugUI.endWindow();
-
-		debugUI.beginWindow("Camera");
-		debugUI.text("Camera X: {}", fly.pos.x);
-		debugUI.text("Camera Y: {}", fly.pos.y);
-		debugUI.text("Camera Z: {}", fly.pos.z);
-		debugUI.text("RayTracing: inline={} standalone={}", renderer.supportsInlineRayTracing(), renderer.supportsStandaloneRayTracing());
-		debugUI.text("RT Subsystem: {}", rayTracing.isReady() ? "ready" : "disabled");
-		debugUI.text("MeshShader: device={} subsystem={}", renderer.supportsMeshShaders() ? "supported" : "unsupported", meshShader.isReady() ? "ready" : "disabled");
-		if (meshShader.isReady()) {
-			if (msMeshesRegistered) {
-				if (debugUI.button(fmt::format("MS Scene (all objects): {}", msFurinaScene ? "On" : "Off").c_str())) {
-					msFurinaScene = !msFurinaScene;
-				}
-				if (debugUI.sliderFloat("MS Cluster Budget", &msClusterBudget, 256.0f, 262144.0f)) {
-					meshShader.setClusterBudget((UInt32)msClusterBudget);
-				}
-				if (debugUI.sliderFloat("MS Inst Budget", &msInstBudget, 1.0f, 1000.0f)) {}
-				if (debugUI.button(fmt::format("MS Debug: {}", msDebugTri == 0 ? "Off" : (msDebugTri == 1 ? "Triangle" : "Albedo")).c_str())) {
-					msDebugTri = (msDebugTri + 1) % 3;
-					meshShader.setDebugMode((UInt32)msDebugTri);
-				}
-				if (debugUI.button(fmt::format("MS Mesh Filter: {}", (msMeshFilter > (int)msMeshCount - 1) ? "All" : std::to_string(msMeshFilter)).c_str())) {
-					msMeshFilter = (msMeshFilter > (int)msMeshCount - 1) ? 0 : (msMeshFilter + 1);
-					meshShader.setMeshFilter((msMeshFilter > (int)msMeshCount - 1) ? 0xFFFFFFFFu : (UInt32)msMeshFilter);
-				}
-				if (msFurinaScene) {
-					debugUI.text("MS visible tasks: {} (of {} groups x {} meshes)", meshShader.lastSceneVisibleTasks(), msGroupCount, msMeshCount);
-					debugUI.text("MS visible clusters: {} / {} (demand {})", meshShader.lastSceneVisibleClusters(), (UInt32)msClusterBudget, meshShader.lastSceneClusterDemand());
-					if (debugUI.sliderFloat("MS LOD Error (px)", &msLodScale, 0.25f, 64.0f)) {
-						meshShader.setLodScale(msLodScale);
-					}
-				}
-			}
-			if (debugUI.button(fmt::format("MS Test Grid: {}", msTestGrid ? "On" : "Off").c_str())) {
-				msTestGrid = !msTestGrid;
-			}
-			// Diagnostic for the classic path's normal map: shades with the raw sampled
-			// texel (no tangent frame, no lighting). Flat blue = neutral fallback,
-			// a recognisable normal map = the binding is right, noise = it is not.
-			if (debugUI.button(fmt::format("Classic NM Debug: {}", renderer.normalMapDebug() ? "On" : "Off").c_str())) {
-				renderer.setNormalMapDebug(!renderer.normalMapDebug());
-			}
-			if (msTestGrid) {
-				if (debugUI.button(fmt::format("MS Frustum Cull: {}", msFrustumCull ? "On" : "Off").c_str())) {
-					msFrustumCull = !msFrustumCull;
-					meshShader.setFrustumCulling(msFrustumCull);
-				}
-				debugUI.text("MS visible: {} / {}", meshShader.lastVisibleCount(), 32u * 32u);
-			}
-		}
-		// Material ambient occlusion. The Demo's assets carry no occlusion maps, so
-			// there are two ways to see the path work: take occlusion from the
-			// metallic-roughness texture's R channel (only meaningful if the asset was
-			// exported with the ORM convention packed that way), or force a constant.
-		{
-			bool useOrm = renderer.useOrmAsAo();
-			if (debugUI.checkbox("AO from ORM R", &useOrm)) renderer.setUseOrmAsAo(useOrm);
-			F32 aoOverride = renderer.aoOverride();
-			if (debugUI.sliderFloat("AO Override (1 = sampled)", &aoOverride, 0.0f, 1.0f)) {
-				renderer.setAoOverride(aoOverride);
-				// The mesh shader path keeps its own material palette, so the override has
-				// to be pushed into it as well (the raster path reads it per draw).
-				meshShader.refreshMaterials();
-			}
-		}
-		// Specular IBL: the prefiltered sky environment. Off falls back to the
-		// diffuse-only ambient, which is the quickest way to see what it adds
-		// (metals and polished dielectrics are the obvious ones).
+	}
+	if (s_skyMode == kPhysicalMode) {
+		bool ch = false;
+		ch |= debugUI.sliderFloat("Sky Turbidity", &skyPhysTurbidity, 0.0f, 12.0f);
+		ch |= debugUI.sliderFloat("Sky Intensity", &skyPhysIntensity, 5.0f, 400.0f);
+		ch |= debugUI.sliderFloat("Sky Rayleigh", &skyPhysRayleigh, 0.2f, 3.0f);
+		ch |= debugUI.sliderFloat("Sky Mie g", &skyPhysMieG, 0.0f, 0.95f);
+		if (ch) applyPhysicalSky();
+	}
 		{
 			bool env = renderer.skyIBLEnabled();
 			if (debugUI.checkbox("Sky IBL", &env)) renderer.setSkyIBLEnabled(env);
@@ -1150,171 +1117,43 @@ HALT
 				if (changed) renderer.setSkyEnvFlip(flipU, flipV, mirrorY);
 			}
 		}
-		if (hybridRT) {
-			debugUI.text("RT trace: {:.2f} ms", rayTracing.lastTraceMs());
-		}
-
-		// ---- Render pipeline: pass graph, CPU and GPU time per pass ----
-		if (renderPipeline) {
-			const auto& run = renderPipeline->lastRunStats();
-			debugUI.text("  frame {:.2f} ms | run {} skip {} fail {} | {} lv, widest {}",
-				run.totalMs, run.tasksRun, run.tasksSkipped, run.tasksFailed,
-				run.levelCount, run.maxLevelWidth);
-			// cpu = time spent recording the pass (all GPU passes are cheap here);
-			// gpu = the work the pass actually put on the GPU, read one frame late.
-			// 'present' has no gpu value: the frame is submitted and waited on
-			// there, so its cpu time is where the whole GPU frame shows up.
-			const auto& gpu = renderPipeline->passGpuStats();
-			const auto& stats = renderPipeline->passStats();
-			for (size_t i = 0; i < stats.size(); i++) {
-				const auto& pass = stats[i];
-				// A skipped pass has no measurement of its own (the timers never
-				// ran), so keep its GPU column at zero instead of showing the last
-				// frame it did run.
-				const bool ran = pass.status == PipelineTaskStatus::Succeeded || pass.status == PipelineTaskStatus::Failed;
-				const F64 gpuMs = (ran && i < gpu.size()) ? gpu[i].lastMs : 0.0;
-				const F64 gpuMax = (ran && i < gpu.size()) ? gpu[i].maxMs : 0.0;
-				debugUI.text("  {:<11} cpu {:>6.2f} | gpu {:>6.2f} (max {:>6.2f}) | cpu avg {:>6.2f} max {:>6.2f} | {}",
-					pass.name, pass.lastMs, gpuMs, gpuMax, pass.averageMs, pass.maxMs, ToString(pass.status));
-			}
-			if (debugUI.button(fmt::format("GPU pass timers: {}", renderPipeline->gpuTiming() ? "On" : "Off").c_str())) {
-				renderPipeline->setGpuTiming(!renderPipeline->gpuTiming());
-			}
-		}
-		else {
-			debugUI.text("Render pipeline: UNAVAILABLE (no frame is being drawn)");
-		}
-		debugUI.text("Mode: {} (F9)", hybridRT ? "Hybrid RT" : "Raster");
-		// Reflection quality/performance: the temporal accumulation in front of the denoiser is
-		// what lets a low ray budget stay clean, so it is worth an A/B switch plus the mean
-		// trace time it was bought with. Turn accumulation off and the same ray count is
-		// visibly noisier; keep it on and the ray count can drop for the same noise.
+		debugUI.endWindow();
+	}
+	{
+		debugUI.beginWindow("Post-Process");
+		bool changed = false;
+		bool customChanged = false;
+		checkIfChanged<F32>(ppCfg.toneMap.exposure, changed, [&](F32& v) { debugUI.sliderFloat("Exposure", &v, 0.1f, 5.0f); });
 		{
-			bool accum = rayTracing.temporalAccum();
-			if (debugUI.checkbox("Reflection Temporal Accum", &accum)) rayTracing.setTemporalAccum(accum);
-			// Floor of the ray budget once the pixel's history has converged; 1.0 turns the
-			// temporal budgeting off (every pixel pays the full lobe-width budget).
-			static F32 minRaysFraction = 0.35f;
-			if (debugUI.sliderFloat("Reflection Min Rays (converged)", &minRaysFraction, 0.1f, 1.0f)) {
-				rtMinRaysFraction = minRaysFraction;
-			}
-			debugUI.text("RT trace: {:.2f} ms (mean)", rayTracing.averageTraceMs());
-		}
-		// ---- Cascaded shadows: quality and bias -------------------------------
-		// Four knobs, because the right values depend on the scene's scale and on how
-		// much the shadow map is stretched over the cascades: the PCF radius sets the
-		// penumbra width, the blend removes the visible line at a cascade boundary,
-		// and the two bias terms trade shadow acne (too little) against shadows
-		// detaching from their casters (too much).
-		{
-			const Vec4 sp = renderer.shadowParams();
-			F32 pcfRadius = sp.x, cascadeBlend = sp.y, biasBase = sp.z, biasSlope = sp.w;
-			bool changed = false;
-			changed |= debugUI.sliderFloat("Shadow PCF Radius", &pcfRadius, 0.0f, 4.0f);
-			changed |= debugUI.sliderFloat("Shadow Cascade Blend", &cascadeBlend, 0.0f, 0.5f);
-			changed |= debugUI.sliderFloat("Shadow Bias", &biasBase, 0.0f, 0.02f);
-			changed |= debugUI.sliderFloat("Shadow Bias Slope", &biasSlope, 0.0f, 8.0f);
-			if (debugUI.button("Reset shadow params")) {
-				pcfRadius = 1.0f; cascadeBlend = 0.15f; biasBase = 0.002f; biasSlope = 2.0f;
+			static const char* kToneMapNames[] = { "None", "Reinhard", "Uncharted2", "ACES" };
+			if (debugUI.button(fmt::format("Tone Mapping: {}", kToneMapNames[(UInt32)ppCfg.toneMap.mode & 3u]).c_str())) {
+				ppCfg.toneMap.mode = (ToneMapMode)(((UInt8)ppCfg.toneMap.mode + 1) % 4);
 				changed = true;
 			}
-			if (changed) renderer.setShadowParams(pcfRadius, cascadeBlend, biasBase, biasSlope);
 		}
-		// Caster reach: how much world distance is added to each cascade's light-space depth
-		// range. At 0 the box is fitted to the camera slice alone, so a caster just above a
-		// receiver is clipped out of the near cascades and its shadow fades away as the
-		// camera approaches; drag this while looking at a shadow close up.
-		{
-			F32 extension = shadow.casterExtension();
-			if (debugUI.sliderFloat("Shadow Casters Reach (units)", &extension, 0.0f, 100.0f)) {
-				shadow.setCasterExtension(extension);
-			}
+		checkIfChanged<F32>(ppCfg.toneMap.vignette, changed, [&](F32& v) { debugUI.sliderFloat("Vignette", &v, 0, 1.0f); });
+		checkIfChanged<F32>(ppCfg.toneMap.saturation, changed, [&](F32& v) { debugUI.sliderFloat("Saturation", &v, 0, 2.0f); });
+		checkIfChanged<F32>(ppCfg.toneMap.contrast, changed, [&](F32& v) { debugUI.sliderFloat("Contrast", &v, 0.5f, 2.0f); });
+		checkIfChanged<bool>(ppCfg.bloom.enabled, changed, [&](bool& v) { String str = fmt::format("Bloom: {}", v ? "ON" : "OFF"); if (debugUI.button(str.c_str())) { v = !v; } });
+		checkIfChanged<F32>(ppCfg.bloom.intensity, changed, [&](F32& v) { debugUI.sliderFloat("Bloom Intensity", &v, 0, 2.0f); });
+		checkIfChanged<F32>(ppCfg.bloom.radius, changed, [&](F32& v) { debugUI.sliderFloat("Bloom Radius", &v, 0, 8.0f); });
+		debugUI.text("MSAA: {}x", (int)ppCfg.sampleCount);
+		checkIfChanged<String>(ppCfg.customShader, customChanged, [&](String& v) { String str = fmt::format("Custom: {}", v.empty() ? "OFF" : "ON"); if (debugUI.button(str.c_str())) { v = v.empty() ? g_CustomPS : ""; } });
+		if (debugUI.button("Reset")) {
+			ppCfg.toneMap.exposure = 1.0f; ppCfg.toneMap.gamma = 2.2f;
+			ppCfg.toneMap.vignette = 0; ppCfg.toneMap.saturation = 1.0f;
+			ppCfg.bloom.enabled = true; ppCfg.bloom.intensity = 0.5f;
+			ppCfg.bloom.radius = 2.0f; ppCfg.customShader = "";
+			changed = true;
+			customChanged = true;
 		}
-		// ---- Volumetric fog (V1: height fog + shadowed sun shafts) --------------
-		// The medium is an exponential height fog; the sun's in-scattering is shadowed by the
-		// cascade map, which is what turns the shadow silhouettes into visible shafts. The
-		// composite happens in the post-process chain, so it applies to both render modes.
-		{
-			VolumetricConfig vc = volumetric.config();
-			bool changed = false;
-			if (debugUI.checkbox("Volumetric Fog", &vc.enabled)) changed = true;
-			// Algorithm switch: the two backends trade cost for quality (the froxel quantises
-			// the fog to its grid, the march spends a shadow fetch per step).
-			{
-				bool froxel = vc.mode == VolumetricConfig::Mode::Froxel;
-				if (debugUI.checkbox("Fog: froxel (off = screen space)", &froxel)) {
-					vc.mode = froxel ? VolumetricConfig::Mode::Froxel : VolumetricConfig::Mode::ScreenSpace;
-					changed = true;
-				}
-			}
-			changed |= debugUI.sliderFloat("Fog Render Scale (screen space)", &vc.renderScale, 0.25f, 1.0f);
-			{
-				float slices = (float)vc.froxelSlices;
-				if (debugUI.sliderFloat("Fog Froxel Slices", &slices, 16.0f, 512.0f)) {
-					vc.froxelSlices = (UInt32)(slices + 0.5f);
-					changed = true;
-				}
-				float blurRadius = (float)vc.froxelBlurRadius;
-				if (debugUI.sliderFloat("Fog Froxel Blur", &blurRadius, 0.0f, 4.0f)) {
-					vc.froxelBlurRadius = (UInt32)(blurRadius + 0.5f);
-					changed = true;
-				}
-			}
-			changed |= debugUI.sliderFloat("Fog Density", &vc.density, 0.0f, 0.2f);
-			changed |= debugUI.sliderFloat("Fog Height Scale", &vc.heightScale, 1.0f, 60.0f);
-			changed |= debugUI.sliderFloat("Fog Base Height", &vc.baseHeight, -40.0f, 40.0f);
-			changed |= debugUI.sliderFloat("Fog Anisotropy", &vc.anisotropy, -0.9f, 0.9f);
-			changed |= debugUI.sliderFloat("Fog Distance", &vc.maxDistance, 10.0f, 400.0f);
-			changed |= debugUI.sliderFloat("Fog Sun", &vc.sunScattering, 0.0f, 4.0f);
-			changed |= debugUI.sliderFloat("Fog Ambient", &vc.ambientScattering, 0.0f, 2.0f);
-			// Local light shadows: screen-space occlusion along the ray towards the light, so a
-			// wall between the light and the fog cuts the halo.
-			if (debugUI.checkbox("Fog Light Shadows", &vc.localLightShadows)) changed = true;
-			{
-				float ls = (float)vc.localShadowSteps;
-				if (debugUI.sliderFloat("Fog Light Shadow Steps", &ls, 1.0f, 8.0f)) {
-					vc.localShadowSteps = (UInt32)(ls + 0.5f);
-					changed = true;
-				}
-			}
-			float stepsF = (float)vc.steps;
-			if (debugUI.sliderFloat("Fog Steps", &stepsF, 4.0f, 96.0f)) { vc.steps = (UInt32)(stepsF + 0.5f); changed = true; }
-			if (debugUI.checkbox("Fog Sun Shafts", &vc.sunShafts)) changed = true;
-			// Temporal accumulation (shared by both backends) and the adaptive-quality governor.
-			if (debugUI.checkbox("Fog Temporal Accum", &vc.temporal)) changed = true;
-			changed |= debugUI.sliderFloat("Fog History Weight", &vc.temporalWeight, 0.0f, 0.98f);
-			if (debugUI.checkbox("Fog Adaptive Quality", &vc.adaptiveQuality)) changed = true;
-			changed |= debugUI.sliderFloat("Fog Target ms", &vc.targetMs, 0.2f, 4.0f);
-			// Medium detail: a scrolling 3D noise field breaking up the shafts.
-			changed |= debugUI.sliderFloat("Fog Noise", &vc.noiseStrength, 0.0f, 1.0f);
-			changed |= debugUI.sliderFloat("Fog Noise Scale", &vc.noiseScale, 0.01f, 0.4f);
-			changed |= debugUI.sliderFloat("Fog Noise Speed", &vc.noiseSpeed, 0.0f, 2.0f);
-			// Debug views: 0 = lit scene, 1 = in-scattering, 2 = transmittance, 3 = both.
-			{
-				static const char* kFogDebugNames[] = { "Off", "In-Scattering", "Transmittance", "Both", "Spot Shadow", "SSAO", "Normals", "SSR" };
-				if (debugUI.button(fmt::format("Fog Debug View: {}", kFogDebugNames[vc.debugMode % 8]).c_str())) {
-					vc.debugMode = (vc.debugMode + 1) % 8;
-					changed = true;
-				}
-			}
-			if (debugUI.button("Reset fog")) {
-				vc = VolumetricConfig{}; vc.enabled = true;
-				changed = true;
-			}
-			if (changed) volumetric.setConfig(vc);
-			if (vc.enabled) {
-				debugUI.text("Fog backend: {}", volumetric.backendName());
-				// The state that decides whether the pass can run at all: a missing depth SRV
-				// or shadow map is the common cause of "nothing happens", and both are silent.
-				debugUI.text("Fog: {:.2f} ms (mean {:.2f}, quality {:.2f}) | depth {} | shadow {} | target {} | msaa {}",
-					volumetric.lastRenderMs(), volumetric.averageRenderMs(), volumetric.qualityScale(),
-					renderer.getDepthSRV() ? "ok" : "MISSING",
-					renderer.getShadowSRV() ? "ok" : "MISSING",
-					volumetric.getScatteringSRV() ? "ok" : "MISSING",
-					(int)renderer.msaaSamples());
-			}
+		if (changed || customChanged) {
+			postProcess.setConfig(ppCfg);
 		}
-
+		if (customChanged) {
+			postProcess.setCustomShader(ppCfg.customShader);
+			postProcess.rebuildPSO();
+		}
 		// ---- Temporal anti-aliasing -------------------------------------------
 		{
 			bool taaEnabled = taa.enabled();
@@ -1382,24 +1221,201 @@ HALT
 				(int)ppCfg.sampleCount);
 			debugUI.text("TAA and MSAA are exclusive at startup (PSO formats are baked).");
 		}
-
-		// Shadow debug view (raster only): 1 = the shadow term itself, 2 = which cascade the
-		// pixel landed in, 3 = the shadow map UV/depth used for the lookup. A surface that
-		// lost its shadow is white in mode 1; the other two modes say why.
+		debugUI.endWindow();
+	}
+	{
+		debugUI.beginWindow("Volumetric Fog");
 		{
-			static int shadowDebugMode = 0;
-			static const char* kShadowDebugNames[] = { "Off", "Shadow Term", "Cascade", "Map UV", "Tile Lights" };
-			if (debugUI.button(fmt::format("Shadow Debug: {}", kShadowDebugNames[shadowDebugMode]).c_str())) {
-				shadowDebugMode = (shadowDebugMode + 1) % 5;
-				renderer.setShadowDebug(shadowDebugMode);
+			VolumetricConfig vc = volumetric.config();
+			bool changed = false;
+			if (debugUI.checkbox("Volumetric Fog", &vc.enabled)) changed = true;
+			// Algorithm switch: the two backends trade cost for quality (the froxel quantises
+			// the fog to its grid, the march spends a shadow fetch per step).
+			{
+				bool froxel = vc.mode == VolumetricConfig::Mode::Froxel;
+				if (debugUI.checkbox("Fog: froxel (off = screen space)", &froxel)) {
+					vc.mode = froxel ? VolumetricConfig::Mode::Froxel : VolumetricConfig::Mode::ScreenSpace;
+					changed = true;
+				}
+			}
+			changed |= debugUI.sliderFloat("Fog Render Scale (screen space)", &vc.renderScale, 0.25f, 1.0f);
+	{
+		int slices = (int)vc.froxelSlices;
+		if (debugUI.sliderInt("Fog Froxel Slices", &slices, 16, 512)) {
+			vc.froxelSlices = (UInt32)slices;
+			changed = true;
+		}
+		int blurRadius = (int)vc.froxelBlurRadius;
+		if (debugUI.sliderInt("Fog Froxel Blur", &blurRadius, 0, 4)) {
+			vc.froxelBlurRadius = (UInt32)blurRadius;
+			changed = true;
+		}
+	}
+			changed |= debugUI.sliderFloat("Fog Density", &vc.density, 0.0f, 0.2f);
+			changed |= debugUI.sliderFloat("Fog Height Scale", &vc.heightScale, 1.0f, 60.0f);
+			changed |= debugUI.sliderFloat("Fog Base Height", &vc.baseHeight, -40.0f, 40.0f);
+			changed |= debugUI.sliderFloat("Fog Anisotropy", &vc.anisotropy, -0.9f, 0.9f);
+			changed |= debugUI.sliderFloat("Fog Distance", &vc.maxDistance, 10.0f, 400.0f);
+			changed |= debugUI.sliderFloat("Fog Sun", &vc.sunScattering, 0.0f, 4.0f);
+			changed |= debugUI.sliderFloat("Fog Ambient", &vc.ambientScattering, 0.0f, 2.0f);
+			// Local light shadows: screen-space occlusion along the ray towards the light, so a
+			// wall between the light and the fog cuts the halo.
+			if (debugUI.checkbox("Fog Light Shadows", &vc.localLightShadows)) changed = true;
+	{
+		int ls = (int)vc.localShadowSteps;
+		if (debugUI.sliderInt("Fog Light Shadow Steps", &ls, 1, 8)) {
+			vc.localShadowSteps = (UInt32)ls;
+			changed = true;
+		}
+	}
+	int stepsI = (int)vc.steps;
+	if (debugUI.sliderInt("Fog Steps", &stepsI, 4, 96)) { vc.steps = (UInt32)stepsI; changed = true; }
+			if (debugUI.checkbox("Fog Sun Shafts", &vc.sunShafts)) changed = true;
+			// Temporal accumulation (shared by both backends) and the adaptive-quality governor.
+			if (debugUI.checkbox("Fog Temporal Accum", &vc.temporal)) changed = true;
+			changed |= debugUI.sliderFloat("Fog History Weight", &vc.temporalWeight, 0.0f, 0.98f);
+			if (debugUI.checkbox("Fog Adaptive Quality", &vc.adaptiveQuality)) changed = true;
+			changed |= debugUI.sliderFloat("Fog Target ms", &vc.targetMs, 0.2f, 4.0f);
+			// Medium detail: a scrolling 3D noise field breaking up the shafts.
+			changed |= debugUI.sliderFloat("Fog Noise", &vc.noiseStrength, 0.0f, 1.0f);
+			changed |= debugUI.sliderFloat("Fog Noise Scale", &vc.noiseScale, 0.01f, 0.4f);
+			changed |= debugUI.sliderFloat("Fog Noise Speed", &vc.noiseSpeed, 0.0f, 2.0f);
+			// Debug views: 0 = lit scene, 1 = in-scattering, 2 = transmittance, 3 = both.
+			{
+				static const char* kFogDebugNames[] = { "Off", "In-Scattering", "Transmittance", "Both", "Spot Shadow", "SSAO", "Normals", "SSR" };
+				if (debugUI.button(fmt::format("Fog Debug View: {}", kFogDebugNames[vc.debugMode % 8]).c_str())) {
+					vc.debugMode = (vc.debugMode + 1) % 8;
+					changed = true;
+				}
+			}
+			if (debugUI.button("Reset fog")) {
+				vc = VolumetricConfig{}; vc.enabled = true;
+				changed = true;
+			}
+			if (changed) volumetric.setConfig(vc);
+			if (vc.enabled) {
+				debugUI.text("Fog backend: {}", volumetric.backendName());
+				// The state that decides whether the pass can run at all: a missing depth SRV
+				// or shadow map is the common cause of "nothing happens", and both are silent.
+				debugUI.text("Fog: {:.2f} ms (mean {:.2f}, quality {:.2f}) | depth {} | shadow {} | target {} | msaa {}",
+					volumetric.lastRenderMs(), volumetric.averageRenderMs(), volumetric.qualityScale(),
+					renderer.getDepthSRV() ? "ok" : "MISSING",
+					renderer.getShadowSRV() ? "ok" : "MISSING",
+					volumetric.getScatteringSRV() ? "ok" : "MISSING",
+					(int)renderer.msaaSamples());
 			}
 		}
-		// ---- Contact shadows --------------------------------------------------
-		// A short ray march in shadow map space towards the light, with an epsilon that
-		// starts at almost zero. It recovers the occlusion the biased lookup cannot see
-		// - the darkening where two objects actually touch - and it is why the depth
-		// bias above can stay small without acne. The length is in shadow map texels, so
-		// it scales with the cascade instead of with world units.
+		debugUI.endWindow();
+	}
+	{
+		debugUI.beginWindow("Lights");
+		{
+			bool changed = false;
+			if (debugUI.checkbox("Test Light Enabled", &testLightEnabled)) changed = true;
+	changed |= debugUI.checkbox("Extra Tiled Lights (20)", &extraLightsEnabled);
+	changed |= debugUI.checkbox("Area Light", &areaLightEnabled);
+	changed |= debugUI.sliderFloat("Area Light Intensity", &areaLightIntensity, 0.0f, 30.0f);
+	changed |= debugUI.sliderFloat("Area Light Width", &areaLight.areaWidth, 0.5f, 16.0f);
+	changed |= debugUI.sliderFloat("Area Light Height", &areaLight.areaHeight, 0.5f, 16.0f);
+			if (debugUI.checkbox("Test Light Spot", &testLightSpot)) changed = true;
+			if (debugUI.checkbox("Test Light Orbit", &testLightOrbit)) changed = true;
+			changed |= debugUI.sliderFloat("Light Intensity", &testLightIntensity, 0.0f, 60.0f);
+			changed |= debugUI.sliderFloat("Light Range", &testLightRange, 1.0f, 60.0f);
+			changed |= debugUI.sliderFloat("Spot Outer Angle (deg)", &testLightCone, 5.0f, 80.0f);
+			if (!testLightOrbit) {
+				changed |= debugUI.sliderFloat("Light X", &testLightPos.x, -40.0f, 60.0f);
+				changed |= debugUI.sliderFloat("Light Y", &testLightPos.y, -30.0f, 30.0f);
+				changed |= debugUI.sliderFloat("Light Z", &testLightPos.z, -40.0f, 60.0f);
+			}
+			changed |= debugUI.sliderFloat("Light Color R", &testLightColor.x, 0.0f, 1.0f);
+			changed |= debugUI.sliderFloat("Light Color G", &testLightColor.y, 0.0f, 1.0f);
+			changed |= debugUI.sliderFloat("Light Color B", &testLightColor.z, 0.0f, 1.0f);
+			if (debugUI.button("Reset test light")) {
+				testLightEnabled = true; testLightSpot = false; testLightOrbit = true;
+				testLightIntensity = 12.0f; testLightRange = 20.0f; testLightCone = 25.0f;
+				testLightColor = Vec3(1.0f, 0.55f, 0.18f);
+				changed = true;
+			}
+			(void)changed; // applied every frame from the state below
+		}
+		{
+			F32 wrap = renderer.diffuseWrap();
+			if (debugUI.sliderFloat("Diffuse Wrap (0=Lambert)", &wrap, 0.0f, 1.0f)) {
+				renderer.setDiffuseWrap(wrap);
+			}
+		}
+		{
+			bool useOrm = renderer.useOrmAsAo();
+			if (debugUI.checkbox("AO from ORM R", &useOrm)) renderer.setUseOrmAsAo(useOrm);
+			F32 aoOverride = renderer.aoOverride();
+			if (debugUI.sliderFloat("AO Override (1 = sampled)", &aoOverride, 0.0f, 1.0f)) {
+				renderer.setAoOverride(aoOverride);
+				// The mesh shader path keeps its own material palette, so the override has
+				// to be pushed into it as well (the raster path reads it per draw).
+				meshShader.refreshMaterials();
+			}
+		}
+		if (emissiveCubeMat.isValid()) {
+			if (auto lamp = renderer.getMaterial(emissiveCubeMat)) {
+				MaterialDesc md = lamp.value();
+				debugUI.text("Lamp material (EmissiveLamp)");
+				float base[3] = { md.baseColorFactor.r, md.baseColorFactor.g, md.baseColorFactor.b };
+				bool changed = debugUI.colorEdit3("Base color", base);
+				float metallic = md.metallicFactor, roughness = md.roughnessFactor;
+				changed |= debugUI.sliderFloat("Metallic", &metallic, 0.0f, 1.0f);
+				changed |= debugUI.sliderFloat("Roughness", &roughness, 0.0f, 1.0f);
+				float emis[3] = { md.emissiveFactor.r, md.emissiveFactor.g, md.emissiveFactor.b };
+				// HDR: the emissive factor is an emission value, not a colour in [0,1].
+				changed |= debugUI.colorEdit3("Emissive", emis, true);
+				if (debugUI.button("Reset lamp material")) {
+					base[0] = 0.92f; base[1] = 0.92f; base[2] = 0.86f;
+					metallic = 0.0f; roughness = 0.35f;
+					emis[0] = 2.6f; emis[1] = 1.0f; emis[2] = 0.2f;
+					changed = true;
+				}
+				if (changed) {
+					md.baseColorFactor = Vec4(base[0], base[1], base[2], md.baseColorFactor.a);
+					md.metallicFactor = metallic;
+					md.roughnessFactor = roughness;
+					md.emissiveFactor = Vec3(emis[0], emis[1], emis[2]);
+					if (renderer.setMaterial(emissiveCubeMat, md)) meshShader.refreshMaterials();
+				}
+			}
+		}
+		debugUI.endWindow();
+	}
+	{
+		debugUI.beginWindow("Shadows");
+		// ---- Cascaded shadows: quality and bias -------------------------------
+		// Four knobs, because the right values depend on the scene's scale and on how
+		// much the shadow map is stretched over the cascades: the PCF radius sets the
+		// penumbra width, the blend removes the visible line at a cascade boundary,
+		// and the two bias terms trade shadow acne (too little) against shadows
+		// detaching from their casters (too much).
+		{
+			const Vec4 sp = renderer.shadowParams();
+			F32 pcfRadius = sp.x, cascadeBlend = sp.y, biasBase = sp.z, biasSlope = sp.w;
+			bool changed = false;
+			changed |= debugUI.sliderFloat("Shadow PCF Radius", &pcfRadius, 0.0f, 4.0f);
+			changed |= debugUI.sliderFloat("Shadow Cascade Blend", &cascadeBlend, 0.0f, 0.5f);
+			changed |= debugUI.sliderFloat("Shadow Bias", &biasBase, 0.0f, 0.02f);
+			changed |= debugUI.sliderFloat("Shadow Bias Slope", &biasSlope, 0.0f, 8.0f);
+			if (debugUI.button("Reset shadow params")) {
+				pcfRadius = 1.0f; cascadeBlend = 0.15f; biasBase = 0.002f; biasSlope = 2.0f;
+				changed = true;
+			}
+			if (changed) renderer.setShadowParams(pcfRadius, cascadeBlend, biasBase, biasSlope);
+		}
+		// Caster reach: how much world distance is added to each cascade's light-space depth
+		// range. At 0 the box is fitted to the camera slice alone, so a caster just above a
+		// receiver is clipped out of the near cascades and its shadow fades away as the
+		// camera approaches; drag this while looking at a shadow close up.
+		{
+			F32 extension = shadow.casterExtension();
+			if (debugUI.sliderFloat("Shadow Casters Reach (units)", &extension, 0.0f, 100.0f)) {
+				shadow.setCasterExtension(extension);
+			}
+		}
 		{
 			const Vec4 cp = renderer.contactShadowParams();
 			F32 normalOffset = cp.x, contactLen = cp.y, contactStrength = cp.z, contactFade = cp.w;
@@ -1414,16 +1430,98 @@ HALT
 			}
 			if (changed) renderer.setContactShadows(normalOffset, contactLen, contactStrength, contactFade);
 		}
-		// ---- Direct light falloff ---------------------------------------------
-		// The direct diffuse used to be half-Lambert, which never goes below half
-		// brightness: the terminator is lifted, but a surface facing away is lit as much
-		// as one at grazing incidence and every shadow lands on the same value. 0 is the
-		// real NdotL; 1 reproduces the old look exactly, so this is a live A/B.
 		{
-			F32 wrap = renderer.diffuseWrap();
-			if (debugUI.sliderFloat("Diffuse Wrap (0=Lambert)", &wrap, 0.0f, 1.0f)) {
-				renderer.setDiffuseWrap(wrap);
+			static int shadowDebugMode = 0;
+			static const char* kShadowDebugNames[] = { "Off", "Shadow Term", "Cascade", "Map UV", "Tile Lights" };
+			if (debugUI.button(fmt::format("Shadow Debug: {}", kShadowDebugNames[shadowDebugMode]).c_str())) {
+				shadowDebugMode = (shadowDebugMode + 1) % 5;
+				renderer.setShadowDebug(shadowDebugMode);
 			}
+		}
+		debugUI.endWindow();
+	}
+	{
+		debugUI.beginWindow("Culling");
+		debugUI.checkbox("Hi-Z Occlusion", &hiZEnabled);
+		debugUI.sliderFloat("Cull Sphere Radius", &cullSphereRadius, 0.3f, 3.0f);
+		debugUI.sliderFloat("Hi-Z Margin (px)", &hiZMarginPx, 0.0f, 32.0f);
+		{
+			static size_t visibleCount = 0;
+			// Use the GPU-computed count from args buffer readback (logged above)
+			debugUI.text("GPU cull: {} / 1000 visible", gpuVisCount);
+		}
+		debugUI.endWindow();
+	}
+	{
+		debugUI.beginWindow("Mesh Shader");
+		if (meshShader.isReady()) {
+			if (msMeshesRegistered) {
+				if (debugUI.button(fmt::format("MS Scene (all objects): {}", msFurinaScene ? "On" : "Off").c_str())) {
+					msFurinaScene = !msFurinaScene;
+				}
+			{
+				int clusterBudget = (int)msClusterBudget;
+				if (debugUI.sliderInt("MS Cluster Budget", &clusterBudget, 256, 262144)) {
+					msClusterBudget = (F32)clusterBudget;
+					meshShader.setClusterBudget((UInt32)clusterBudget);
+				}
+				int instBudget = (int)msInstBudget;
+				if (debugUI.sliderInt("MS Inst Budget", &instBudget, 1, 1000)) msInstBudget = (F32)instBudget;
+			}
+				if (debugUI.button(fmt::format("MS Debug: {}", msDebugTri == 0 ? "Off" : (msDebugTri == 1 ? "Triangle" : "Albedo")).c_str())) {
+					msDebugTri = (msDebugTri + 1) % 3;
+					meshShader.setDebugMode((UInt32)msDebugTri);
+				}
+				if (debugUI.button(fmt::format("MS Mesh Filter: {}", (msMeshFilter > (int)msMeshCount - 1) ? "All" : std::to_string(msMeshFilter)).c_str())) {
+					msMeshFilter = (msMeshFilter > (int)msMeshCount - 1) ? 0 : (msMeshFilter + 1);
+					meshShader.setMeshFilter((msMeshFilter > (int)msMeshCount - 1) ? 0xFFFFFFFFu : (UInt32)msMeshFilter);
+				}
+				if (msFurinaScene) {
+					debugUI.text("MS visible tasks: {} (of {} groups x {} meshes)", meshShader.lastSceneVisibleTasks(), msGroupCount, msMeshCount);
+					debugUI.text("MS visible clusters: {} / {} (demand {})", meshShader.lastSceneVisibleClusters(), (UInt32)msClusterBudget, meshShader.lastSceneClusterDemand());
+					if (debugUI.sliderFloat("MS LOD Error (px)", &msLodScale, 0.25f, 64.0f)) {
+						meshShader.setLodScale(msLodScale);
+					}
+				}
+			}
+			if (debugUI.button(fmt::format("MS Test Grid: {}", msTestGrid ? "On" : "Off").c_str())) {
+				msTestGrid = !msTestGrid;
+			}
+			// Diagnostic for the classic path's normal map: shades with the raw sampled
+			// texel (no tangent frame, no lighting). Flat blue = neutral fallback,
+			// a recognisable normal map = the binding is right, noise = it is not.
+			if (debugUI.button(fmt::format("Classic NM Debug: {}", renderer.normalMapDebug() ? "On" : "Off").c_str())) {
+				renderer.setNormalMapDebug(!renderer.normalMapDebug());
+			}
+			if (msTestGrid) {
+				if (debugUI.button(fmt::format("MS Frustum Cull: {}", msFrustumCull ? "On" : "Off").c_str())) {
+					msFrustumCull = !msFrustumCull;
+					meshShader.setFrustumCulling(msFrustumCull);
+				}
+				debugUI.text("MS visible: {} / {}", meshShader.lastVisibleCount(), 32u * 32u);
+			}
+		}
+		debugUI.endWindow();
+	}
+	{
+		debugUI.beginWindow("Ray Tracing");
+		if (hybridRT) {
+			debugUI.text("RT trace: {:.2f} ms", rayTracing.lastTraceMs());
+		}
+		// Reflection quality/performance: the temporal accumulation in front of the denoiser is
+		// what lets a low ray budget stay clean, so it is worth an A/B switch plus the mean
+		// trace time it was bought with. Turn accumulation off and the same ray count is
+		// visibly noisier; keep it on and the ray count can drop for the same noise.
+		{
+			bool accum = rayTracing.temporalAccum();
+			if (debugUI.checkbox("Reflection Temporal Accum", &accum)) rayTracing.setTemporalAccum(accum);
+			// Floor of the ray budget once the pixel's history has converged; 1.0 turns the
+			// temporal budgeting off (every pixel pays the full lobe-width budget).
+			static F32 minRaysFraction = 0.35f;
+			if (debugUI.sliderFloat("Reflection Min Rays (converged)", &minRaysFraction, 0.1f, 1.0f)) {
+				rtMinRaysFraction = minRaysFraction;
+			}
+			debugUI.text("RT trace: {:.2f} ms (mean)", rayTracing.averageTraceMs());
 		}
 		if (hybridRT) {
 			static const char* rtModeNames[] = { "Shaded", "GBufferColor", "GBufferNormal", "Diffuse", "Reflections", "Fresnel", "RTAlpha", "BackFacingNormals", "Metallic", "AmbientOcclusion", "MaterialAO" };
@@ -1442,20 +1540,16 @@ HALT
 				}
 				createRTTex(ww, wh); // recreate only the RT texture (G-buffer stays full-res)
 			}
-			{
-				float pcfF = (float)rtShadowPCF;
-				if (debugUI.sliderFloat("Shadow PCF", &pcfF, 1.0f, 16.0f)) {
-					rtShadowPCF = (UInt32)(pcfF + 0.5f);
-				}
-			}
+	{
+		int pcfI = (int)rtShadowPCF;
+		if (debugUI.sliderInt("Shadow PCF", &pcfI, 1, 16)) rtShadowPCF = (UInt32)pcfI;
+	}
 			if (debugUI.sliderFloat("Light Size (PCSS)", &rtLightSize, 0.0f, 0.3f)) {}
 			if (debugUI.sliderFloat("AO Radius", &rtAoRadius, 0.0f, 5.0f)) {}
-			{
-				float aoF = (float)rtAoSamples;
-				if (debugUI.sliderFloat("AO Samples", &aoF, 0.0f, 8.0f)) {
-					rtAoSamples = (UInt32)(aoF + 0.5f);
-				}
-			}
+	{
+		int aoI = (int)rtAoSamples;
+		if (debugUI.sliderInt("AO Samples", &aoI, 0, 8)) rtAoSamples = (UInt32)aoI;
+	}
 			if (debugUI.sliderFloat("Refl Blur", &rtReflectionBlur, 0.0f, 1.0f)) {}
 			// Ray-cone prefiltering: 1 = every ray reads the mip that matches its
 			// lobe (stable), 0 = raw level 0 (aliased, for comparison).
@@ -1463,18 +1557,14 @@ HALT
 			// Shadow cost inside reflections: 1 = one ray per reflection hit, which
 			// is what the lobe blur and the denoiser can actually use; higher values
 			// restore the soft PCSS+PCF path (roughly doubles/triples trace()).
-			{
-				float rsf = (float)rtReflectionShadowPCF;
-				if (debugUI.sliderFloat("Refl Shadow", &rsf, 1.0f, 8.0f)) {
-					rtReflectionShadowPCF = (UInt32)(rsf + 0.5f);
-				}
-			}
-			{
-				float rsF = (float)rtReflectionSamples;
-				if (debugUI.sliderFloat("Refl Max Rays", &rsF, 1.0f, 16.0f)) {
-					rtReflectionSamples = (UInt32)(rsF + 0.5f);
-				}
-			}
+	{
+		int rsfI = (int)rtReflectionShadowPCF;
+		if (debugUI.sliderInt("Refl Shadow", &rsfI, 1, 8)) rtReflectionShadowPCF = (UInt32)rsfI;
+	}
+	{
+		int rsI = (int)rtReflectionSamples;
+		if (debugUI.sliderInt("Refl Max Rays", &rsI, 1, 16)) rtReflectionSamples = (UInt32)rsI;
+	}
 			if (debugUI.button(fmt::format("Refl Bounce: {}", rtMaxBounces ? "2" : "1").c_str())) {
 				rtMaxBounces = rtMaxBounces ? 0 : 1;
 			}
@@ -1505,93 +1595,51 @@ HALT
 			}
 			if (debugUI.sliderFloat("Denoise Strength", &rtDenoiseStrength, 0.0f, 1.0f)) {}
 		}
-		{
-			static size_t visibleCount = 0;
-			// Use the GPU-computed count from args buffer readback (logged above)
-			debugUI.text("GPU cull: {} / 1000 visible", gpuVisCount);
-		}
 		debugUI.endWindow();
-
-		// ---- Lamp material: a live material editor ------------------------------
-		// One controlled object to see what the material parameters actually do. The
-		// scene's own assets barely carry maps (Terrian none, the Wall only a
-		// metallicRoughness one), so texture-driven variation is hard to judge on
-		// them; this cube has none either, which makes it the clean test case for the
-		// factors themselves - including the GGX highlight (drag Roughness from 0 to 1
-		// and watch the lobe widen) and the emissive term.
-		//
-		// The descriptor is read back every frame instead of being mirrored into a
-		// local copy, so the material stays the single source of truth. The forward
-		// path packs it into the object constants on every draw and the ray tracing
-		// path re-reads it when it updates its scene; the mesh shader path owns a GPU
-		// copy of the factors and needs MeshShaderSubsystem::refreshMaterials().
-		if (emissiveCubeMat.isValid()) {
-			debugUI.beginWindow("Emissive Lamp");
-			if (auto lamp = renderer.getMaterial(emissiveCubeMat)) {
-				MaterialDesc md = lamp.value();
-				debugUI.text("Lamp material (EmissiveLamp)");
-				float base[3] = { md.baseColorFactor.r, md.baseColorFactor.g, md.baseColorFactor.b };
-				bool changed = debugUI.colorEdit3("Base color", base);
-				float metallic = md.metallicFactor, roughness = md.roughnessFactor;
-				changed |= debugUI.sliderFloat("Metallic", &metallic, 0.0f, 1.0f);
-				changed |= debugUI.sliderFloat("Roughness", &roughness, 0.0f, 1.0f);
-				float emis[3] = { md.emissiveFactor.r, md.emissiveFactor.g, md.emissiveFactor.b };
-				// HDR: the emissive factor is an emission value, not a colour in [0,1].
-				changed |= debugUI.colorEdit3("Emissive", emis, true);
-				if (debugUI.button("Reset lamp material")) {
-					base[0] = 0.92f; base[1] = 0.92f; base[2] = 0.86f;
-					metallic = 0.0f; roughness = 0.35f;
-					emis[0] = 2.6f; emis[1] = 1.0f; emis[2] = 0.2f;
-					changed = true;
-				}
-				if (changed) {
-					md.baseColorFactor = Vec4(base[0], base[1], base[2], md.baseColorFactor.a);
-					md.metallicFactor = metallic;
-					md.roughnessFactor = roughness;
-					md.emissiveFactor = Vec3(emis[0], emis[1], emis[2]);
-					if (renderer.setMaterial(emissiveCubeMat, md)) meshShader.refreshMaterials();
-				}
+	}
+	{
+		debugUI.beginWindow("Diagnostics");
+		debugUI.text("Camera X: {}", fly.pos.x);
+		debugUI.text("Camera Y: {}", fly.pos.y);
+		debugUI.text("Camera Z: {}", fly.pos.z);
+		debugUI.text("RayTracing: inline={} standalone={}", renderer.supportsInlineRayTracing(), renderer.supportsStandaloneRayTracing());
+		debugUI.text("RT Subsystem: {}", rayTracing.isReady() ? "ready" : "disabled");
+		debugUI.text("MeshShader: device={} subsystem={}", renderer.supportsMeshShaders() ? "supported" : "unsupported", meshShader.isReady() ? "ready" : "disabled");
+		// ---- Render pipeline: pass graph, CPU and GPU time per pass ----
+		if (renderPipeline) {
+			const auto& run = renderPipeline->lastRunStats();
+			debugUI.text("  frame {:.2f} ms | run {} skip {} fail {} | {} lv, widest {}",
+				run.totalMs, run.tasksRun, run.tasksSkipped, run.tasksFailed,
+				run.levelCount, run.maxLevelWidth);
+			// cpu = time spent recording the pass (all GPU passes are cheap here);
+			// gpu = the work the pass actually put on the GPU, read one frame late.
+			// 'present' has no gpu value: the frame is submitted and waited on
+			// there, so its cpu time is where the whole GPU frame shows up.
+			const auto& gpu = renderPipeline->passGpuStats();
+			const auto& stats = renderPipeline->passStats();
+			for (size_t i = 0; i < stats.size(); i++) {
+				const auto& pass = stats[i];
+				// A skipped pass has no measurement of its own (the timers never
+				// ran), so keep its GPU column at zero instead of showing the last
+				// frame it did run.
+				const bool ran = pass.status == PipelineTaskStatus::Succeeded || pass.status == PipelineTaskStatus::Failed;
+				const F64 gpuMs = (ran && i < gpu.size()) ? gpu[i].lastMs : 0.0;
+				const F64 gpuMax = (ran && i < gpu.size()) ? gpu[i].maxMs : 0.0;
+				debugUI.text("  {:<11} cpu {:>6.2f} | gpu {:>6.2f} (max {:>6.2f}) | cpu avg {:>6.2f} max {:>6.2f} | {}",
+					pass.name, pass.lastMs, gpuMs, gpuMax, pass.averageMs, pass.maxMs, ToString(pass.status));
 			}
-			debugUI.endWindow();
+			if (debugUI.button(fmt::format("GPU pass timers: {}", renderPipeline->gpuTiming() ? "On" : "Off").c_str())) {
+				renderPipeline->setGpuTiming(!renderPipeline->gpuTiming());
+			}
 		}
-
-		debugUI.beginWindow("Light Test");
-		// ---- Local test light -------------------------------------------------
-		// A point light (switchable to a spot) next to the wall, with its own marker cube. It
-		// exists so the fog's local-light scattering has something to show: the sun alone
-		// cannot produce a light's halo in the volume.
-		{
-			bool changed = false;
-			if (debugUI.checkbox("Test Light Enabled", &testLightEnabled)) changed = true;
-	changed |= debugUI.checkbox("Extra Tiled Lights (20)", &extraLightsEnabled);
-	changed |= debugUI.checkbox("Area Light", &areaLightEnabled);
-	changed |= debugUI.sliderFloat("Area Light Intensity", &areaLightIntensity, 0.0f, 30.0f);
-	changed |= debugUI.sliderFloat("Area Light Width", &areaLight.areaWidth, 0.5f, 16.0f);
-	changed |= debugUI.sliderFloat("Area Light Height", &areaLight.areaHeight, 0.5f, 16.0f);
-			if (debugUI.checkbox("Test Light Spot", &testLightSpot)) changed = true;
-			if (debugUI.checkbox("Test Light Orbit", &testLightOrbit)) changed = true;
-			changed |= debugUI.sliderFloat("Light Intensity", &testLightIntensity, 0.0f, 60.0f);
-			changed |= debugUI.sliderFloat("Light Range", &testLightRange, 1.0f, 60.0f);
-			changed |= debugUI.sliderFloat("Spot Outer Angle (deg)", &testLightCone, 5.0f, 80.0f);
-			if (!testLightOrbit) {
-				changed |= debugUI.sliderFloat("Light X", &testLightPos.x, -40.0f, 60.0f);
-				changed |= debugUI.sliderFloat("Light Y", &testLightPos.y, -30.0f, 30.0f);
-				changed |= debugUI.sliderFloat("Light Z", &testLightPos.z, -40.0f, 60.0f);
-			}
-			changed |= debugUI.sliderFloat("Light Color R", &testLightColor.x, 0.0f, 1.0f);
-			changed |= debugUI.sliderFloat("Light Color G", &testLightColor.y, 0.0f, 1.0f);
-			changed |= debugUI.sliderFloat("Light Color B", &testLightColor.z, 0.0f, 1.0f);
-			if (debugUI.button("Reset test light")) {
-				testLightEnabled = true; testLightSpot = false; testLightOrbit = true;
-				testLightIntensity = 12.0f; testLightRange = 20.0f; testLightCone = 25.0f;
-				testLightColor = Vec3(1.0f, 0.55f, 0.18f);
-				changed = true;
-			}
-			(void)changed; // applied every frame from the state below
+		else {
+			debugUI.text("Render pipeline: UNAVAILABLE (no frame is being drawn)");
 		}
+		debugUI.text("Mode: {} (F9)", hybridRT ? "Hybrid RT" : "Raster");
 		debugUI.endWindow();
-
-		debugUI.beginWindow("Game Settings");
+	}
+	{
+		debugUI.beginWindow("Game");
 		{
 			static int langSelect = 0;
 			static const char* langNames[] = { "System", "Chinese Simplified", "English US" };
@@ -1608,74 +1656,6 @@ HALT
 				}
 			}
 		}
-		debugUI.endWindow();
-
-		debugUI.beginWindow("Skybox");
-	debugUI.checkbox("Hi-Z Occlusion", &hiZEnabled);
-	debugUI.sliderFloat("Cull Sphere Radius", &cullSphereRadius, 0.3f, 3.0f);
-	debugUI.sliderFloat("Hi-Z Margin (px)", &hiZMarginPx, 0.0f, 32.0f);
-	static const char* skyNames[] = { "Day", "Sunset", "Night", "Texture", "Physical" };
-	const int kPhysicalMode = skyCubeTexHandle.isValid() ? 4 : 3;
-	const int totalModes = kPhysicalMode + 1;
-	static float skyPhysTurbidity = 2.0f, skyPhysIntensity = 100.0f, skyPhysRayleigh = 1.0f, skyPhysMieG = 0.76f;
-	auto skySunDir = [&]() {
-		// sunDir (LightDesc::dir) points TOWARDS the light; the physical sky wants the direction
-		// TO the sun, i.e. the negated vector.
-		return glm::normalize(Vec3(-cos(glm::radians(sunYaw)) * cos(glm::radians(sunPitch)),
-			sin(glm::radians(sunPitch)), -sin(glm::radians(sunYaw)) * cos(glm::radians(sunPitch))));
-	};
-	auto applyPhysicalSky = [&]() {
-		RenderSubsystem::SkyboxDesc psd;
-		psd.physicalSky = true;
-		psd.sunDir = skySunDir();
-		psd.skyIntensity = skyPhysIntensity;
-		psd.turbidity = skyPhysTurbidity;
-		psd.rayleighScale = skyPhysRayleigh;
-		psd.mieAnisotropy = skyPhysMieG;
-		renderer.setSkybox(psd);
-	};
-	if (debugUI.button(fmt::format("Sky: {}", skyNames[s_skyMode]).c_str())) {
-		s_skyMode = (s_skyMode + 1) % totalModes;
-		if (s_skyMode == kPhysicalMode) {
-			applyPhysicalSky();
-		}
-		else {
-			RenderSubsystem::SkyboxDesc sd;
-			if (s_skyMode == 3) {
-				sd.skyCubeTex = skyCubeTexHandle;
-			}
-			else if (s_skyMode == 0) {
-				// Day: blue top, gray horizon
-				for (int i = 0; i < 4; i++) s_skyCorners[i] = Vec4(0.3f + (i & 1) * 0.1f, 0.5f + (i & 2) * 0.05f, 0.9f + ((i >> 1) & 1) * 0.05f, 1);
-				for (int i = 4; i < 8; i++) s_skyCorners[i] = Vec4(0.5f, 0.55f, 0.6f, 1);
-				memcpy(sd.corners, s_skyCorners, sizeof(s_skyCorners));
-			}
-			else if (s_skyMode == 1) {
-				// Sunset: orange top, dark purple horizon
-				for (int i = 0; i < 4; i++) s_skyCorners[i] = Vec4(0.9f, 0.4f + ((i & 2) >> 1) * 0.15f, 0.15f + ((i >> 1) & 1) * 0.1f, 1);
-				for (int i = 4; i < 8; i++) s_skyCorners[i] = Vec4(0.3f, 0.15f, 0.25f, 1);
-				memcpy(sd.corners, s_skyCorners, sizeof(s_skyCorners));
-			}
-			else {
-				// Night: dark blue top, black bottom
-				for (int i = 0; i < 4; i++) s_skyCorners[i] = Vec4(0.05f, 0.05f, 0.2f + (i & 1) * 0.05f, 1);
-				for (int i = 4; i < 8; i++) s_skyCorners[i] = Vec4(0.02f, 0.02f, 0.05f, 1);
-				memcpy(sd.corners, s_skyCorners, sizeof(s_skyCorners));
-			}
-			renderer.setSkybox(sd);
-		}
-	}
-	if (s_skyMode == kPhysicalMode) {
-		bool ch = false;
-		ch |= debugUI.sliderFloat("Sky Turbidity", &skyPhysTurbidity, 0.0f, 12.0f);
-		ch |= debugUI.sliderFloat("Sky Intensity", &skyPhysIntensity, 5.0f, 400.0f);
-		ch |= debugUI.sliderFloat("Sky Rayleigh", &skyPhysRayleigh, 0.2f, 3.0f);
-		ch |= debugUI.sliderFloat("Sky Mie g", &skyPhysMieG, 0.0f, 0.95f);
-		if (ch) applyPhysicalSky();
-	}
-	debugUI.endWindow();
-
-		debugUI.beginWindow("AdaptiveMusic");
 		debugUI.text("Script: {}", musicCtl.isRunning() ? "RUNNING" : "STOPPED");
 		debugUI.text("intro:   {} {}", musicPlayer.isTrackPlaying(introH) ? "playing" : "-", musicPlayer.isTrackFinished(introH) ? "finished" : "");
 		debugUI.text("mid:     {} {}", musicPlayer.isTrackPlaying(midH) ? "playing" : "-", musicPlayer.isTrackFinished(midH) ? "finished" : "");
@@ -1685,6 +1665,7 @@ HALT
 		debugUI.text("end:     {} {}", musicPlayer.isTrackPlaying(endH) ? "playing" : "-", musicPlayer.isTrackFinished(endH) ? "finished" : "");
 		debugUI.text("F7=restart F8=stop script");
 		debugUI.endWindow();
+	}
 		});
 
 	//window.setMode(WindowMode::ExclusiveFullscreen);
@@ -1816,11 +1797,6 @@ HALT
 		if (st.wasKeyPressedThisFrame(KeyCode::F5)) {
 			fly.toggleBind(physicsBodies);
 			EInfo("Camera: {}", fly.boundToBody ? "bound to cube" : "free fly");
-		}
-		if (st.wasKeyPressedThisFrame(KeyCode::F6)) {
-			ppCfg.toneMap.mode = (ToneMapMode)(((UInt8)ppCfg.toneMap.mode + 1) % 4);
-			postProcess.setConfig(ppCfg);
-			EInfo("ToneMap: {}", (int)ppCfg.toneMap.mode);
 		}
 		if (st.wasKeyPressedThisFrame(KeyCode::F7)) {
 			musicPlayer.stop();
@@ -1994,7 +1970,7 @@ HALT
 			audio.setListener(fly.pos, fwd, up);
 		}
 		audio.update(dt); // triggers occlusion raycasts on main thread
-		musicCtl.update(dt); // AdaptiveMusic DSL 执行器
+		musicCtl.update(dt); // AdaptiveMusic DSL 鎵ц鍣?
 
 		// Physics: step simulation + build instance transforms
 		if (modelLoadCompleted.load(std::memory_order_acquire)) {

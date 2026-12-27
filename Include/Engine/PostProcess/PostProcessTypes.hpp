@@ -21,7 +21,7 @@ struct BloomConfig {
 	bool  enabled    = true;
 	F32   threshold  = 0.8f;    ///< Minimum brightness to bloom.
 	F32   intensity  = 0.5f;    ///< Bloom blend strength.
-	F32   radius     = 0.01f;   ///< Blur sample offset in UV space.
+	F32   radius     = 2.0f;    ///< Bloom Gaussian tap spacing in screen pixels (0 = no blur).
 };
 
 /// @brief Configuration for tone mapping, exposure, gamma, vignette, and saturation.
