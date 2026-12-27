@@ -532,6 +532,19 @@ public:
 		Vec4  solidColor = Vec4(0.4f, 0.6f, 0.9f, 1.0f);
 		TextureHandle cubemap;
 		TextureHandle skyCubeTex; ///< Cubemap texture from createCubemapTexture.
+	/// @brief Physical sky (analytic Rayleigh + Mie single scattering) instead of the corner gradient.
+	///
+	/// The skybox pixel shader integrates the atmosphere along the view direction from the sun
+	/// direction below; the environment cube (IBL) and the ambient corner colours are derived
+	/// from the same model.
+	bool  physicalSky = false;
+	Vec3  sunDir = Vec3(0.0f, 1.0f, 0.0f);   ///< Unit direction TO the sun.
+	F32   skyIntensity = 100.0f;             ///< Overall radiance scale.
+	F32   turbidity = 2.0f;                  ///< Aerosol (Mie) density multiplier.
+	F32   rayleighScale = 1.0f;              ///< Molecular (Rayleigh) density multiplier.
+	F32   mieAnisotropy = 0.76f;             ///< Mie phase g.
+	F32   sunDiskRadius = 0.008f;            ///< Angular radius of the visible sun (radians).
+	F32   sunDiskBoost = 40.0f;              ///< Sun disc brightness relative to skyIntensity.
 		Vec4  corners[8] = {
 			Vec4(0.3f,0.5f,0.9f,1), Vec4(0.4f,0.6f,0.95f,1), Vec4(0.4f,0.6f,0.95f,1), Vec4(0.3f,0.5f,0.9f,1),
 			Vec4(0.5f,0.55f,0.6f,1), Vec4(0.5f,0.55f,0.6f,1), Vec4(0.5f,0.55f,0.6f,1), Vec4(0.5f,0.55f,0.6f,1),

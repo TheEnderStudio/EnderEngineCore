@@ -229,6 +229,122 @@ struct PSIn { float4 Pos : SV_POSITION; float4 Col : TEXCOORD0; };
 float4 main(PSIn i) : SV_TARGET { return i.Col; }
 )";
 
+// Physical sky: analytic Rayleigh + Mie single scattering through an exponential atmosphere.
+// The view ray is integrated through the atmosphere shell (16 samples); every sample estimates
+// its optical depth toward the sun with 8 more samples. A softened sun disc is added on top.
+static const char* g_PS_PhysicalSky = R"(
+cbuffer SkyParams : register(b1)
+{
+    float4 g_SunDir;      // xyz = direction TO the sun, w = sun disc angular radius (rad)
+    float4 g_SkyParams;   // x turbidity, y rayleigh scale, z mie g, w overall intensity
+    float4 g_SkyParams2;  // x sun disc boost, y camera altitude (m)
+};
+struct PSIn { float4 Pos : SV_POSITION; float4 Col : TEXCOORD0; float3 TexCoord : TEXCOORD1; };
+
+static const float kPi = 3.14159265359;
+static const float kPlanetR = 6360000.0;
+static const float kAtmoR = 6420000.0;
+static const float kHR = 8500.0;
+static const float kHM = 1200.0;
+
+float RayleighPhase(float mu) { return 3.0 / (16.0 * kPi) * (1.0 + mu * mu); }
+float MiePhase(float mu, float g)
+{
+    float g2 = g * g;
+    float num = (1.0 - g2) * (1.0 + mu * mu);
+    float den = 12.0 * kPi * (2.0 + g2) * pow(max(1.0 + g2 - 2.0 * g * mu, 1e-5), 1.5);
+    return num / den;
+}
+
+float3 SkyRadiance(float3 dir, float3 sunDir)
+{
+    const float3 betaR = float3(5.5e-6, 13.0e-6, 22.4e-6) * g_SkyParams.y;
+    const float turb = max(g_SkyParams.x, 0.0);
+    const float3 betaM = float3(21.0e-6, 21.0e-6, 21.0e-6) * turb;
+    const float g = clamp(g_SkyParams.z, 0.0, 0.95);
+
+    const float3 origin = float3(0.0, kPlanetR + max(g_SkyParams2.y, 0.0), 0.0);
+    const float b = dot(origin, dir);
+    const float c = dot(origin, origin) - kAtmoR * kAtmoR;
+    const float disc = b * b - c;
+    if (disc <= 0.0) return float3(0.0, 0.0, 0.0);
+    const float tMax = -b + sqrt(disc);
+    if (tMax <= 0.0) return float3(0.0, 0.0, 0.0);
+
+    const int kViewSteps = 16;
+    const int kLightSteps = 8;
+    const float dt = tMax / (float)kViewSteps;
+    float odViewR = 0.0, odViewM = 0.0;
+    float3 sumR = float3(0, 0, 0), sumM = float3(0, 0, 0);
+
+    for (int i = 0; i < kViewSteps; ++i)
+    {
+        const float t = (i + 0.5) * dt;
+        const float3 p = origin + dir * t;
+        const float h = max(length(p) - kPlanetR, 0.0);
+        const float densR = exp(-h / kHR);
+        const float densM = exp(-h / kHM);
+        odViewR += densR * dt;
+        odViewM += densM * dt;
+
+        const float lb = dot(p, sunDir);
+        const float lc = dot(p, p) - kAtmoR * kAtmoR;
+        const float ldisc = max(lb * lb - lc, 0.0);
+        const float ltMax = max(-lb + sqrt(ldisc), 0.0);
+        const float ldt = ltMax / (float)kLightSteps;
+        float odLightR = 0.0, odLightM = 0.0;
+        for (int j = 0; j < kLightSteps; ++j)
+        {
+            const float3 q = p + sunDir * ((j + 0.5) * ldt);
+            const float hq = max(length(q) - kPlanetR, 0.0);
+            odLightR += exp(-hq / kHR) * ldt;
+            odLightM += exp(-hq / kHM) * ldt;
+        }
+
+        const float3 tau = betaR * (odViewR + odLightR) + betaM * (odViewM + odLightM);
+        const float3 trans = exp(-tau);
+        sumR += densR * trans * dt;
+        sumM += densM * trans * dt;
+    }
+
+    const float mu = dot(dir, sunDir);
+    return (betaR * RayleighPhase(mu) * sumR + betaM * MiePhase(mu, g) * sumM) * g_SkyParams.w;
+}
+
+float4 main(PSIn i) : SV_TARGET
+{
+    const float3 dir = normalize(i.TexCoord);
+    const float3 sunDir = normalize(g_SunDir.xyz);
+    float3 col = SkyRadiance(dir, sunDir);
+
+    const float ang = acos(clamp(dot(dir, sunDir), -1.0, 1.0));
+    const float radius = max(g_SunDir.w, 1e-5);
+    const float disk = 1.0 - smoothstep(radius * 0.75, radius, ang);
+    if (disk > 0.0)
+    {
+        const float3 origin = float3(0.0, kPlanetR + max(g_SkyParams2.y, 0.0), 0.0);
+        const float b = dot(origin, sunDir);
+        const float c = dot(origin, origin) - kAtmoR * kAtmoR;
+        const float tMax = -b + sqrt(max(b * b - c, 0.0));
+        const int N = 8;
+        const float ldt = tMax / (float)N;
+        float odR = 0.0, odM = 0.0;
+        for (int j = 0; j < N; ++j)
+        {
+            const float3 q = origin + sunDir * ((j + 0.5) * ldt);
+            const float hq = max(length(q) - kPlanetR, 0.0);
+            odR += exp(-hq / kHR) * ldt;
+            odM += exp(-hq / kHM) * ldt;
+        }
+        const float3 betaR = float3(5.5e-6, 13.0e-6, 22.4e-6) * g_SkyParams.y;
+        const float turb = max(g_SkyParams.x, 0.0);
+        const float3 betaM = float3(21.0e-6, 21.0e-6, 21.0e-6) * turb;
+        const float3 sunT = exp(-(betaR * odR + betaM * odM));
+        col += disk * sunT * (g_SkyParams.w * g_SkyParams2.x) * float3(1.0, 0.96, 0.9);
+    }
+    return float4(col, 1.0);
+}
+)";
 static const char* g_PS_SkyboxCube = R"(
 TextureCube g_SkyTex : register(t0);
 SamplerState g_SkySamp : register(s0);
@@ -1163,8 +1279,59 @@ UInt32 RenderSubsystem::orientNormalsToWinding(Vector<Vertex>& vertices, const V
 
 /// Tiled lighting capacities: up to 3840x2160 at 16 px tiles, 64 light indices per tile.
 struct TileCb { Mat4 viewProj; Vec4 screen; Vec4 info; }; // info: tilesX, tilesY, lightCount, proj[1][1]
+/// Physical sky constant buffer: sun direction + scattering parameters.
+struct SkyParamData { Vec4 sunDir; Vec4 params; Vec4 params2; };
 static constexpr UInt32 kTileLightCap = 64;
 static constexpr UInt32 kMaxTiles = 240 * 135;
+/// @brief CPU mirror of g_PS_PhysicalSky (without the sun disc): the single-scattering
+/// Rayleigh/Mie integral. Used to derive the 8 ambient corner colours of the physical sky so
+/// SkyIrradiance() stays consistent with what the skybox and the env cube show.
+static Vec3 evalPhysicalSky(const Vec3& dir, const RenderSubsystem::SkyboxDesc& s) {
+	const F32 kPlanetR = 6360000.0f, kAtmoR = 6420000.0f, kHR = 8500.0f, kHM = 1200.0f, kPi = 3.14159265359f;
+	const Vec3 betaR = Vec3(5.5e-6f, 13.0e-6f, 22.4e-6f) * s.rayleighScale;
+	const F32 turb = std::max(s.turbidity, 0.0f);
+	const Vec3 betaM = Vec3(21.0e-6f) * turb;
+	const F32 g = std::clamp(s.mieAnisotropy, 0.0f, 0.95f);
+	const Vec3 origin(0.0f, kPlanetR + 100.0f, 0.0f);
+	const F32 sl = std::sqrt(glm::dot(s.sunDir, s.sunDir));
+	const Vec3 sd = sl > 1e-6f ? s.sunDir / sl : Vec3(0.0f, 1.0f, 0.0f);
+	const F32 b = glm::dot(origin, dir);
+	const F32 c = glm::dot(origin, origin) - kAtmoR * kAtmoR;
+	const F32 disc = b * b - c;
+	if (disc <= 0.0f) return Vec3(0.0f);
+	const F32 tMax = -b + std::sqrt(disc);
+	if (tMax <= 0.0f) return Vec3(0.0f);
+	const int viewSteps = 16, lightSteps = 8;
+	const F32 dt = tMax / (F32)viewSteps;
+	F32 odViewR = 0.0f, odViewM = 0.0f;
+	Vec3 sumR(0.0f), sumM(0.0f);
+	for (int i = 0; i < viewSteps; ++i) {
+		const F32 t = (i + 0.5f) * dt;
+		const Vec3 p = origin + dir * t;
+		const F32 h = std::max(glm::length(p) - kPlanetR, 0.0f);
+		const F32 densR = std::exp(-h / kHR), densM = std::exp(-h / kHM);
+		odViewR += densR * dt; odViewM += densM * dt;
+		const F32 lb = glm::dot(p, sd);
+		const F32 lc = glm::dot(p, p) - kAtmoR * kAtmoR;
+		const F32 ltMax = std::max(-lb + std::sqrt(std::max(lb * lb - lc, 0.0f)), 0.0f);
+		const F32 ldt = ltMax / (F32)lightSteps;
+		F32 odLightR = 0.0f, odLightM = 0.0f;
+		for (int j = 0; j < lightSteps; ++j) {
+			const Vec3 q = p + sd * ((j + 0.5f) * ldt);
+			const F32 hq = std::max(glm::length(q) - kPlanetR, 0.0f);
+			odLightR += std::exp(-hq / kHR) * ldt;
+			odLightM += std::exp(-hq / kHM) * ldt;
+		}
+		const Vec3 tau = betaR * (odViewR + odLightR) + betaM * (odViewM + odLightM);
+		const Vec3 trans(std::exp(-tau.x), std::exp(-tau.y), std::exp(-tau.z));
+		sumR += densR * trans * dt; sumM += densM * trans * dt;
+	}
+	const F32 mu = glm::dot(dir, sd);
+	const F32 phaseR = 3.0f / (16.0f * kPi) * (1.0f + mu * mu);
+	const F32 g2 = g * g;
+	const F32 phaseM = (1.0f - g2) * (1.0f + mu * mu) / (12.0f * kPi * (2.0f + g2) * std::pow(std::max(1.0f + g2 - 2.0f * g * mu, 1e-5f), 1.5f));
+	return (betaR * phaseR * sumR + betaM * phaseM * sumM) * s.skyIntensity;
+}
 struct RenderSubsystem::RenderBackend {
 	D::RefCntAutoPtr<D::IEngineFactory> factory;
 	D::RefCntAutoPtr<D::IRenderDevice>  device;
@@ -1194,12 +1361,14 @@ struct RenderSubsystem::RenderBackend {
 
 	ShaderHandle  defVS, defPS, defVS_Inst, defVS_Indirect, defVS_ShadowIndirect, bboardVS, bboardPS, skyVS, skyPS, skyCubePS, gbufPS;
 	PSOHandle     defPSO, defPSO_wire, defPSO_Inst, defPSO_Inst_wire, defPSO_Indirect, defPSO_ShadowIndirect, bboardPSO, skyPSO, skyCubePSO, shadowPSO, gbufPSO, gbufPSO_Inst;
+	PSOHandle physSkyPSO, envPhysPSO; ShaderHandle physSkyPS;
 	SamplerHandle defSamp, bboardSamp;
 	TextureHandle defTex, fogTex, flatNormalTex;
 	MeshHandle    bboardMesh;
 	D::RefCntAutoPtr<D::ITextureView> whiteSRV, fogSRV, flatNormalSRV;
 	MeshData      skyMesh;
 	D::RefCntAutoPtr<D::IBuffer> skyCB;
+	D::RefCntAutoPtr<D::IBuffer> skyParamCB;
 	D::RefCntAutoPtr<D::ITexture> skyCubeTex;
 	D::RefCntAutoPtr<D::ITextureView> skyCubeSRV;
 	Optional<RenderSubsystem::SkyboxDesc> skyDesc;
@@ -1502,6 +1671,23 @@ struct RenderSubsystem::RenderBackend {
 				rtFeatureEnabled ? "enabled" : "disabled",
 				hasRayTracingCap(rtCaps, RayTracingCaps::InlineRayTracing),
 				msFeatureEnabled ? "enabled" : "disabled");
+			// VRS capability probe: which shading rates the device offers and which mechanisms
+			// (per-draw / per-primitive / texture-based rate image) the adapter exposes.
+			const auto& vr = adapter.ShadingRate;
+			std::string rates;
+			for (UInt32 k = 0; k < (UInt32)vr.NumShadingRates; ++k) {
+				const UInt32 r = (UInt32)vr.ShadingRates[k].Rate;
+				const UInt32 rx = 1u << ((r >> 2u) & 3u);
+				const UInt32 ry = 1u << (r & 3u);
+				if (!rates.empty()) rates += ' ';
+				rates += fmt::format("{}x{}", rx, ry);
+			}
+			const UInt32 cf = (UInt32)vr.CapFlags;
+			EInfo("VRS: {} rate(s) [{}] | per-draw={} per-primitive={} texture-based={} | combiners=0x{:x} format={} tile {}..{} x {}..{}",
+				(UInt32)vr.NumShadingRates, rates,
+				(cf & 1u) ? "yes" : "no", (cf & 2u) ? "yes" : "no", (cf & 4u) ? "yes" : "no",
+				(UInt32)vr.Combiners, (UInt32)vr.Format,
+				(UInt32)vr.MinTileSize[0], (UInt32)vr.MaxTileSize[0], (UInt32)vr.MinTileSize[1], (UInt32)vr.MaxTileSize[1]);
 		}
 
 		// Clamp the requested MSAA sample count to what the device supports for
@@ -1913,6 +2099,7 @@ struct RenderSubsystem::RenderBackend {
 			device->CreateBuffer(ibd, &ibd2, &skyMesh.ib);
 		}
 		{ D::BufferDesc bd; bd.Name = "SkyColors"; bd.Size = 8 * 16; bd.BindFlags = D::BIND_UNIFORM_BUFFER; bd.Usage = D::USAGE_DYNAMIC; bd.CPUAccessFlags = D::CPU_ACCESS_WRITE; device->CreateBuffer(bd, nullptr, &skyCB); }
+	{ D::BufferDesc bd; bd.Name = "SkyParams"; bd.Size = sizeof(SkyParamData); bd.BindFlags = D::BIND_UNIFORM_BUFFER; bd.Usage = D::USAGE_DYNAMIC; bd.CPUAccessFlags = D::CPU_ACCESS_WRITE; device->CreateBuffer(bd, nullptr, &skyParamCB); }
 		// Skybox PSO
 		{
 			auto* vs = shaders.get(skyVS.index, skyVS.generation);
@@ -1982,6 +2169,46 @@ struct RenderSubsystem::RenderBackend {
 			}
 		}
 
+		// Physical sky: analytic Rayleigh/Mie scattering (g_PS_PhysicalSky). The visible-sky PSO
+		// mirrors SkyPSO, plus the static SkyParams binding; the env-cube PSO is made below.
+		{
+			D::ShaderCreateInfo sci; sci.Desc.ShaderType = D::SHADER_TYPE_PIXEL; sci.Desc.Name = "PhysicalSkyPS";
+			sci.Desc.UseCombinedTextureSamplers = false; sci.EntryPoint = "main"; sci.SourceLanguage = D::SHADER_SOURCE_LANGUAGE_HLSL;
+			sci.Source = g_PS_PhysicalSky; sci.SourceLength = (D::Uint32)strlen(g_PS_PhysicalSky);
+			D::RefCntAutoPtr<D::IShader> ps; device->CreateShader(sci, &ps);
+			if (ps && ps->GetStatus() == D::SHADER_STATUS_READY) {
+				auto a = shaders.allocate(); shaders.getUnchecked(a.index)->shader = std::move(ps); shaders.getUnchecked(a.index)->stage = ShaderStage::Pixel;
+				physSkyPS = ShaderHandle{ a.index, a.generation };
+			}
+		}
+		if (physSkyPS.isValid()) {
+			auto* vs = shaders.get(skyVS.index, skyVS.generation);
+			auto* ps = shaders.get(physSkyPS.index, physSkyPS.generation);
+			if (vs && ps) {
+				D::GraphicsPipelineStateCreateInfo ci; ci.PSODesc.Name = "PhysicalSkyPSO"; ci.PSODesc.PipelineType = D::PIPELINE_TYPE_GRAPHICS;
+				ci.pVS = vs->shader; ci.pPS = ps->shader; ci.GraphicsPipeline.NumRenderTargets = 1;
+				ci.GraphicsPipeline.RTVFormats[0] = D::TEX_FORMAT_RGBA16_FLOAT; ci.GraphicsPipeline.DSVFormat = D::TEX_FORMAT_D32_FLOAT;
+				ci.GraphicsPipeline.PrimitiveTopology = D::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+				ci.GraphicsPipeline.RasterizerDesc.CullMode = D::CULL_MODE_NONE;
+				ci.GraphicsPipeline.DepthStencilDesc.DepthEnable = true;
+				ci.GraphicsPipeline.DepthStencilDesc.DepthWriteEnable = false;
+				ci.GraphicsPipeline.DepthStencilDesc.DepthFunc = D::COMPARISON_FUNC_LESS_EQUAL;
+				ci.GraphicsPipeline.SmplDesc.Count = msaaSamples;
+				D::LayoutElement le[] = { {0,0,3,D::VT_FLOAT32,false,0,12,D::INPUT_ELEMENT_FREQUENCY_PER_VERTEX} };
+				ci.GraphicsPipeline.InputLayout.NumElements = 1; ci.GraphicsPipeline.InputLayout.LayoutElements = le;
+				ci.PSODesc.ResourceLayout.DefaultVariableType = D::SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
+				D::RefCntAutoPtr<D::IPipelineState> pso; device->CreateGraphicsPipelineState(ci, &pso);
+				if (pso) {
+					if (frameCB) { auto* v = pso->GetStaticVariableByName(D::SHADER_TYPE_VERTEX, "Frame"); if (v) v->Set(frameCB); }
+					if (skyCB) { auto* v = pso->GetStaticVariableByName(D::SHADER_TYPE_VERTEX, "SkyColors"); if (v) v->Set(skyCB); }
+					if (skyParamCB) { auto* v = pso->GetStaticVariableByName(D::SHADER_TYPE_PIXEL, "SkyParams"); if (v) v->Set(skyParamCB); }
+					auto a = psos.allocate(); auto* pd = psos.getUnchecked(a.index); pd->pso = pso;
+					pso->CreateShaderResourceBinding(&pd->srb, true);
+					physSkyPSO = PSOHandle{ a.index, a.generation };
+				}
+			}
+		}
+
 		// PSOs that draw the sky into the environment cube: the sky shaders again, but
 		// at one sample and without a depth buffer (the cube has neither), which is why
 		// the sky PSOs of the visible pass cannot be reused.
@@ -2012,6 +2239,7 @@ struct RenderSubsystem::RenderBackend {
 				if (!pso) return RenderError::PipelineStateCreationFailed;
 				if (frameCB) { auto* v = pso->GetStaticVariableByName(D::SHADER_TYPE_VERTEX, "Frame"); if (v) v->Set(frameCB); }
 				if (skyCB) { auto* v = pso->GetStaticVariableByName(D::SHADER_TYPE_VERTEX, "SkyColors"); if (v) v->Set(skyCB); }
+				if (skyParamCB) { auto* v = pso->GetStaticVariableByName(D::SHADER_TYPE_PIXEL, "SkyParams"); if (v) v->Set(skyParamCB); }
 				auto a = psos.allocate(); auto* pd = psos.getUnchecked(a.index); pd->pso = pso;
 				pso->CreateShaderResourceBinding(&pd->srb, true);
 				out = PSOHandle{ a.index, a.generation };
@@ -2019,6 +2247,7 @@ struct RenderSubsystem::RenderBackend {
 			};
 			auto r1 = makeEnvPso("EnvCornerPSO", skyPS, false, envCornerPSO); if (r1.isErr()) return r1.error();
 			auto r2 = makeEnvPso("EnvCubeSkyPSO", skyCubePS, true, envCubeSkyPSO); if (r2.isErr()) return r2.error();
+			if (physSkyPS.isValid()) { auto r3 = makeEnvPso("EnvPhysicalPSO", physSkyPS, false, envPhysPSO); if (r3.isErr()) return r3.error(); }
 		}
 		return {};
 	}
@@ -2572,10 +2801,28 @@ static Vec4 objectMetallicRough(const MaterialDesc& d, bool useOrmAsAo, F32 aoOv
 		}
 	}
 
+	/// @brief Upload the physical-sky parameters (sun direction + scattering settings) for this frame.
+	void uploadSkyParams() {
+		if (!skyParamCB || !skyDesc.has_value()) return;
+		const SkyboxDesc& s = *skyDesc;
+		const F32 len = std::sqrt(glm::dot(s.sunDir, s.sunDir));
+		const Vec3 sd = len > 1e-6f ? s.sunDir / len : Vec3(0.0f, 1.0f, 0.0f);
+		SkyParamData sp;
+		sp.sunDir = Vec4(sd, s.sunDiskRadius);
+		sp.params = Vec4(s.turbidity, s.rayleighScale, s.mieAnisotropy, s.skyIntensity);
+		sp.params2 = Vec4(s.sunDiskBoost, 100.0f, 0.0f, 0.0f);
+		void* m = nullptr;
+		ctx->MapBuffer(skyParamCB, D::MAP_WRITE, D::MAP_FLAG_DISCARD, m);
+		if (m) { memcpy(m, &sp, sizeof(sp)); ctx->UnmapBuffer(skyParamCB, D::MAP_WRITE); }
+	}
+
 	void drawSkybox() {
 		if (!skyDesc.has_value() || !skyMesh.vb) return;
-		bool useCubemap = skyDesc->skyCubeTex.isValid() && skyCubePSO.isValid();
-		auto* psoH = useCubemap ? &skyCubePSO : &skyPSO;
+		const bool physical = skyDesc->physicalSky && physSkyPSO.isValid();
+		if (skyDesc->physicalSky && !physSkyPSO.isValid()) { static bool warned = false; if (!warned) { warned = true; EWarn("RenderSubsystem: physical sky PSO is not available (shader failed?); falling back to the corner sky"); } }
+		bool useCubemap = !physical && skyDesc->skyCubeTex.isValid() && skyCubePSO.isValid();
+		auto* psoH = physical ? &physSkyPSO : (useCubemap ? &skyCubePSO : &skyPSO);
+		if (physical) uploadSkyParams();
 		if (!psoH->isValid()) return;
 		auto* pd = psos.get(psoH->index, psoH->generation); if (!pd) return;
 
@@ -2626,10 +2873,12 @@ static Vec4 objectMetallicRough(const MaterialDesc& d, bool useOrmAsAo, F32 aoOv
 			return;
 		}
 
-		const bool useCubemap = skyDesc.has_value() && skyDesc->skyCubeTex.isValid() && envCubeSkyPSO.isValid();
-		PSOHandle srcPso = useCubemap ? envCubeSkyPSO : envCornerPSO;
+		const bool physical = skyDesc.has_value() && skyDesc->physicalSky && envPhysPSO.isValid();
+		const bool useCubemap = !physical && skyDesc.has_value() && skyDesc->skyCubeTex.isValid() && envCubeSkyPSO.isValid();
+		PSOHandle srcPso = physical ? envPhysPSO : (useCubemap ? envCubeSkyPSO : envCornerPSO);
 		auto* pd = psos.get(srcPso.index, srcPso.generation);
 		if (!pd) return;
+		if (physical) uploadSkyParams();
 
 		// The colours the visible skybox uses, with the same fallback to the ambient
 		// colour that applyEnvironment() gives the shading paths.
@@ -3377,7 +3626,18 @@ void RenderSubsystem::renderLocalShadowPass(ShadowSubsystem& sh, UInt32 slice, c
 }
 
 void RenderSubsystem::getCameraMatrices(Mat4& view, Mat4& proj) const { view = m_backend->cam.view; proj = m_backend->cam.proj; }
-void RenderSubsystem::setSkybox(const SkyboxDesc& d) { m_backend->skyDesc = d; m_backend->envDirty = true; }
+void RenderSubsystem::setSkybox(const SkyboxDesc& d) {
+	SkyboxDesc dd = d;
+	if (dd.physicalSky) {
+		// The ambient light reads the 8 sky corner colours (SkyIrradiance); derive them from the
+		// physical sky so the indirect light matches the visible sky.
+		for (int i = 0; i < 8; ++i) {
+			const Vec3 dir = glm::normalize(Vec3((i & 1) ? 1.0f : -1.0f, (i & 2) ? 1.0f : -1.0f, (i & 4) ? 1.0f : -1.0f));
+			dd.corners[i] = Vec4(evalPhysicalSky(dir, dd), 1.0f);
+		}
+	}
+	m_backend->skyDesc = dd; m_backend->envDirty = true;
+}
 void RenderSubsystem::clearSkybox() { m_backend->skyDesc.reset(); m_backend->envDirty = true; }
 void RenderSubsystem::setNormalMapDebug(bool enable) { m_backend->normalMapDebug = enable; }
 void RenderSubsystem::setShadowDebug(int mode) { m_backend->shadowDebug = mode < 0 ? 0 : mode; }

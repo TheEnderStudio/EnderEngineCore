@@ -30,6 +30,7 @@
 #include <Engine/PostProcess/PostFXShared.hpp>
 #include <Engine/PostProcess/SsaoSubsystem.hpp>
 #include <Engine/PostProcess/SsrSubsystem.hpp>
+#include <Engine/PostProcess/DofSubsystem.hpp>
 #include <Engine/PostProcess/PostFXChain.hpp>
 
 #include <HelloWorld/HelloWorldExt.hpp>
@@ -415,6 +416,7 @@ PostProcess::TemporalAASubsystem taa;
 	PostProcess::PostFXShared postFX; // shared by TAA and SSAO
 	PostProcess::SsaoSubsystem ssao;
 	PostProcess::SsrSubsystem ssr;
+	PostProcess::DofSubsystem dof;
 	PostProcess::PostFXChain postChain;
 	shadow.attachToRenderer(&renderer);
 	shadow.setConfig(ShadowConfig{ .enabled = true, .resolution = 8192, .numCascades = 4, .partitioning = 0.95f });
@@ -444,10 +446,19 @@ taa.initialize();
 	ssr.setStrength(0.75f);
 	ssr.setRoughnessThreshold(0.2f);
 	ssr.initialize();
+	dof.attachToRenderer(&renderer);
+	dof.setPostFX(&postFX);
+	dof.setEnabled(false);
+	dof.setFocusDistance(8.0f);
+	dof.setFStop(2.8f);
+	dof.setFocalLength(50.0f);
+	dof.setMaxCircleOfConfusion(0.01f);
+	dof.initialize();
 	postChain.setRenderer(&renderer);
 	postChain.setTAA(&taa);
 	postChain.setSsao(&ssao);
 	postChain.setSsr(&ssr);
+	postChain.setDof(&dof);
 	postChain.setPostProcess(&postProcess);
 
 	// --- Compute ---
@@ -704,6 +715,9 @@ taa.initialize();
 	TextureHandle skyCubeTexHandle;
 	// Skybox state shared between the renderer and the ray tracer (reflections).
 	static int s_skyMode = 0;
+	bool hiZEnabled = true;
+	float cullSphereRadius = 0.8f;   // bounding-sphere radius used by both the frustum and Hi-Z tests
+	float hiZMarginPx = 1.0f;        // Hi-Z test margin in screen pixels
 	static Vec4 s_skyCorners[8] = {
 		Vec4(0.3f, 0.5f, 0.9f, 1), Vec4(0.4f, 0.55f, 0.95f, 1),
 		Vec4(0.4f, 0.55f, 0.95f, 1), Vec4(0.3f, 0.5f, 0.9f, 1),
@@ -1330,6 +1344,21 @@ HALT
 				if (debugUI.sliderFloat("SSR Roughness Threshold", &rTh, 0.0f, 1.0f)) ssr.setRoughnessThreshold(rTh);
 				float rStab = ssr.temporalStability();
 				if (debugUI.sliderFloat("SSR Temporal Stability", &rStab, 0.0f, 1.0f)) ssr.setTemporalStability(rStab);
+			// ---- depth of field ----
+			{
+				bool dOn = dof.enabled();
+				if (debugUI.checkbox("Depth of Field", &dOn)) dof.setEnabled(dOn);
+				float dFocus = dof.focusDistance();
+				if (debugUI.sliderFloat("DOF Focus Distance", &dFocus, 0.5f, 60.0f)) dof.setFocusDistance(dFocus);
+				float dFstop = dof.fStop();
+				if (debugUI.sliderFloat("DOF F-Stop", &dFstop, 0.7f, 16.0f)) dof.setFStop(dFstop);
+				float dFocal = dof.focalLength();
+				if (debugUI.sliderFloat("DOF Focal Length (mm)", &dFocal, 10.0f, 200.0f)) dof.setFocalLength(dFocal);
+				float dCoc = dof.maxCircleOfConfusion();
+				if (debugUI.sliderFloat("DOF Max CoC", &dCoc, 0.0f, 0.05f)) dof.setMaxCircleOfConfusion(dCoc);
+				bool dAuto = dof.autoFocus();
+				if (debugUI.checkbox("DOF Auto Focus (screen centre)", &dAuto)) dof.setAutoFocus(dAuto);
+			}
 			}
 			// ---- auto exposure ----
 			{
@@ -1582,10 +1611,35 @@ HALT
 		debugUI.endWindow();
 
 		debugUI.beginWindow("Skybox");
-		static const char* skyNames[] = { "Day", "Sunset", "Night", "Texture" };
-		int totalModes = skyCubeTexHandle.isValid() ? 4 : 3;
-		if (debugUI.button(fmt::format("Sky: {}", skyNames[s_skyMode]).c_str())) {
-			s_skyMode = (s_skyMode + 1) % totalModes;
+	debugUI.checkbox("Hi-Z Occlusion", &hiZEnabled);
+	debugUI.sliderFloat("Cull Sphere Radius", &cullSphereRadius, 0.3f, 3.0f);
+	debugUI.sliderFloat("Hi-Z Margin (px)", &hiZMarginPx, 0.0f, 32.0f);
+	static const char* skyNames[] = { "Day", "Sunset", "Night", "Texture", "Physical" };
+	const int kPhysicalMode = skyCubeTexHandle.isValid() ? 4 : 3;
+	const int totalModes = kPhysicalMode + 1;
+	static float skyPhysTurbidity = 2.0f, skyPhysIntensity = 100.0f, skyPhysRayleigh = 1.0f, skyPhysMieG = 0.76f;
+	auto skySunDir = [&]() {
+		// sunDir (LightDesc::dir) points TOWARDS the light; the physical sky wants the direction
+		// TO the sun, i.e. the negated vector.
+		return glm::normalize(Vec3(-cos(glm::radians(sunYaw)) * cos(glm::radians(sunPitch)),
+			sin(glm::radians(sunPitch)), -sin(glm::radians(sunYaw)) * cos(glm::radians(sunPitch))));
+	};
+	auto applyPhysicalSky = [&]() {
+		RenderSubsystem::SkyboxDesc psd;
+		psd.physicalSky = true;
+		psd.sunDir = skySunDir();
+		psd.skyIntensity = skyPhysIntensity;
+		psd.turbidity = skyPhysTurbidity;
+		psd.rayleighScale = skyPhysRayleigh;
+		psd.mieAnisotropy = skyPhysMieG;
+		renderer.setSkybox(psd);
+	};
+	if (debugUI.button(fmt::format("Sky: {}", skyNames[s_skyMode]).c_str())) {
+		s_skyMode = (s_skyMode + 1) % totalModes;
+		if (s_skyMode == kPhysicalMode) {
+			applyPhysicalSky();
+		}
+		else {
 			RenderSubsystem::SkyboxDesc sd;
 			if (s_skyMode == 3) {
 				sd.skyCubeTex = skyCubeTexHandle;
@@ -1610,7 +1664,16 @@ HALT
 			}
 			renderer.setSkybox(sd);
 		}
-		debugUI.endWindow();
+	}
+	if (s_skyMode == kPhysicalMode) {
+		bool ch = false;
+		ch |= debugUI.sliderFloat("Sky Turbidity", &skyPhysTurbidity, 0.0f, 12.0f);
+		ch |= debugUI.sliderFloat("Sky Intensity", &skyPhysIntensity, 5.0f, 400.0f);
+		ch |= debugUI.sliderFloat("Sky Rayleigh", &skyPhysRayleigh, 0.2f, 3.0f);
+		ch |= debugUI.sliderFloat("Sky Mie g", &skyPhysMieG, 0.0f, 0.95f);
+		if (ch) applyPhysicalSky();
+	}
+	debugUI.endWindow();
 
 		debugUI.beginWindow("AdaptiveMusic");
 		debugUI.text("Script: {}", musicCtl.isRunning() ? "RUNNING" : "STOPPED");
@@ -1970,7 +2033,7 @@ HALT
 			{
 				Vector<CullingInstance> insts(1000);
 				for (size_t i = 0; i < 1000; i++) {
-					insts[i].boundSphere = Vec4(transv[i].position, 0.8f);
+					insts[i].boundSphere = Vec4(transv[i].position, cullSphereRadius);
 					insts[i].drawIndex = static_cast<UInt32>(i);
 				}
 				compute.updateBuffer(cullInstBuf, insts.data(), static_cast<UInt32>(insts.size() * sizeof(CullingInstance)));
@@ -1998,6 +2061,16 @@ HALT
 			shadowTmpl[mi].instanceCount = 1000;
 		}
 		compute.updateBuffer(shadowArgsBuf, shadowTmpl, sizeof(shadowTmpl));
+				compute.setCullingView(proj * view, Vec3(glm::inverse(view)[3]), (UInt32)ww, (UInt32)wh, fabsf(proj[1][1]));
+				// Hi-Z occlusion: the HZB is built from the depth of the PREVIOUS frame (the depth
+				// target still holds it here - the scene pass clears it later). Skip the very first
+				// frame, where that texture has never been written.
+				static int hiZWarm = 0;
+				const bool hiZOn = hiZEnabled && hiZWarm > 0;
+				if (hiZOn) compute.buildHiZ(renderer.getDepthFloatSRV(), (UInt32)ww, (UInt32)wh);
+				compute.setHiZMargin(1.1f, hiZMarginPx);
+		compute.setHiZEnabled(hiZOn);
+				++hiZWarm;
 				compute.updateCullingCB(cullCBBuf, fp, 1000,
 					argsTmpl[0].indexCount, argsTmpl[0].firstIndex, argsTmpl[0].baseVertex, meshCount);
 				// Clear the compaction counter before dispatch
@@ -2292,6 +2365,7 @@ HALT
 	denoising.shutdown();
 	meshShader.shutdown();
 	renderer.shutdown();
+	dof.shutdown();
 	ssr.shutdown();
 	ssao.shutdown();
 	taa.shutdown();

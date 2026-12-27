@@ -44,6 +44,11 @@ public:
 		UInt32 height = 0;
 		UInt32 frameIndex = 0;
 		bool   hasHistory = false;          ///< false on the first frame after a reset.
+		/// Lens parameters for the camera-dependent effects (depth of field): focal length in
+		/// millimetres, f-number, and the focus distance in world units.
+		F32    focalLengthMm = 50.0f;
+		F32    fStop = 2.8f;
+		F32    focusDistance = 8.0f;
 	};
 
 	/**

@@ -28,7 +28,8 @@ D::float4x4 toFxMatrix(const Mat4& m) {
 
 /// @brief Fills the DiligentFX camera structure from the engine's matrices.
 D::HLSL::CameraAttribs makeFxCamera(const Mat4& view, const Mat4& proj, const Vec3& position,
-	const Vec2& jitterNDC, UInt32 width, UInt32 height, UInt32 frameIndex) {
+	const Vec2& jitterNDC, UInt32 width, UInt32 height, UInt32 frameIndex,
+	F32 focalLengthMm, F32 fStop, F32 focusDistance) {
 	D::HLSL::CameraAttribs cam{};
 	cam.f4Position = D::float4(position.x, position.y, position.z, 1.0f);
 	cam.f4ViewportSize = D::float4((float)width, (float)height,
@@ -54,6 +55,9 @@ D::HLSL::CameraAttribs makeFxCamera(const Mat4& view, const Mat4& proj, const Ve
 	cam.fNearPlaneZ = nearPlane;
 	cam.fFarPlaneZ = farPlane;
 	cam.fHandness = 1.0f;
+	cam.fFocalLength = focalLengthMm;
+	cam.fFStop = fStop;
+	cam.fFocusDistance = focusDistance;
 	cam.uiFrameIndex = frameIndex;
 	cam.f2Jitter = D::float2(jitterNDC.x, jitterNDC.y);
 
@@ -125,10 +129,10 @@ void PostFXShared::beginFrame(const FrameData& d) {
 	p.context->PrepareResources(dev, desc, D::PostFXContext::FEATURE_FLAG_NONE);
 
 	const D::HLSL::CameraAttribs camCurr = makeFxCamera(d.view, d.proj, d.cameraPos, d.jitterNDC,
-		d.width, d.height, d.frameIndex);
+		d.width, d.height, d.frameIndex, d.focalLengthMm, d.fStop, d.focusDistance);
 	const D::HLSL::CameraAttribs camPrev = p.hasPrev
 		? makeFxCamera(p.prevView, p.prevProj, d.cameraPos, p.prevJitter, d.width, d.height,
-			d.frameIndex > 0 ? d.frameIndex - 1 : 0)
+			d.frameIndex > 0 ? d.frameIndex - 1 : 0, d.focalLengthMm, d.fStop, d.focusDistance)
 		: camCurr;
 
 	D::PostFXContext::RenderAttributes ca{};

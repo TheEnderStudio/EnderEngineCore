@@ -94,6 +94,24 @@ public:
 	 */
 	void updateCullingCB(ComputeBuf cullingCB, const FrustumPlanes& fp, UInt32 instanceCount,
 	                     UInt32 indexCount, UInt32 firstIndex, UInt32 baseVertex, UInt32 meshCount);
+	// -- Hi-Z occlusion culling --
+	/// @brief Camera state the Hi-Z test projects the instance spheres with (call before the dispatch).
+	/// @param projScaleY |proj[1][1]|, used for the sphere's screen-space radius.
+	void setCullingView(const Mat4& viewProj, const Vec3& cameraPos, UInt32 screenW, UInt32 screenH, F32 projScaleY);
+	/**
+	 * @brief Builds the hierarchical depth buffer from a single-sample depth SRV.
+	 *
+	 * Call with the previous frame's depth (before this frame clears it). Level 0 is half the
+	 * screen; every texel is the MAX depth (farthest) of its 2x2 children, so the occlusion test
+	 * stays conservative. Rebuilt with the same texture every frame.
+	 */
+	void buildHiZ(void* depthSRV, UInt32 width, UInt32 height);
+	/// @brief Enable / disable the Hi-Z occlusion test inside the culling dispatch.
+	void setHiZEnabled(bool enable);
+	/// @brief Margin of the Hi-Z test rectangle: scale multiplier and extra pixels.
+	void setHiZMargin(F32 scaleMul, F32 extraPixels);
+	EE_NODISCARD bool hiZEnabled() const;
+	EE_NODISCARD bool hiZReady() const;
 
 protected:
 	Result<void, CoreError> onInitialize() override;
