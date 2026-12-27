@@ -1,4 +1,4 @@
-#include <Rendering/DebugUISubsystem.hpp>
+﻿#include <Rendering/DebugUISubsystem.hpp>
 #include <Core/Log.hpp>
 
 #ifdef EE_DEBUG
@@ -194,7 +194,10 @@ Result<void, CoreError> DebugUISubsystem::onInitialize() {
 		D::TEX_FORMAT_RGBA8_UNORM_SRGB, D::TEX_FORMAT_UNKNOWN);
 	m_impl->renderer = std::make_unique<D::ImGuiImplDiligent>(ci);
 	ImGui::StyleColorsDark();
-	ImGui::GetIO().IniFilename = nullptr;
+	// Persist the window layout (position, size, collapsed state) in imgui.ini in the working
+	// directory: ImGui loads it on the first NewFrame and rewrites it whenever the user moves
+	// or resizes a window. Delete the file to fall back to the default layout.
+	ImGui::GetIO().IniFilename = "DebugUIConfig.ini";
 	m_impl->ok = true;
 	EInfo("DebugUI initialized");
 	return {};
@@ -206,7 +209,11 @@ Result<void, CoreError> DebugUISubsystem::onInitialize() {
 void DebugUISubsystem::onShutdown() {
 #ifdef EE_DEBUG
 	m_impl->ok = false;
-	m_impl->renderer.reset();
+	if (m_impl->renderer) {
+		// Flush the current layout before the ImGui context goes away (ImGui also auto-saves).
+		if (ImGui::GetIO().IniFilename) ImGui::SaveIniSettingsToDisk(ImGui::GetIO().IniFilename);
+		m_impl->renderer.reset();
+	}
 	EInfo("DebugUI shut down");
 #endif
 }

@@ -1668,7 +1668,7 @@ HALT
 	}
 		});
 
-	//window.setMode(WindowMode::ExclusiveFullscreen);
+	window.setMode(WindowMode::ExclusiveFullscreen);
 	UInt64 gameTick = 0;
 
 	// --- Main loop ---
