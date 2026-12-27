@@ -41,7 +41,7 @@ enum class BlendFactor : UInt8 { Zero, One, SrcColor, InvSrcColor, SrcAlpha, Inv
 /// @brief Blend operation for alpha blending.
 enum class BlendOp : UInt8 { Add, Subtract, RevSubtract, Min, Max };
 /// @brief Light type for scene illumination.
-enum class LightType : UInt8 { Directional, Point, Spot };
+enum class LightType : UInt8 { Directional, Point, Spot, Rect };
 /// @brief Texture pixel format.
 enum class TextureFormat : UInt32 {
 	Unknown = 0, RGBA8_UNorm, RGBA8_UNorm_SRGB, BGRA8_UNorm, BGRA8_UNorm_SRGB,
@@ -205,6 +205,10 @@ struct LightDesc {
 	Vec3 dir = Vec3(0, -1, 0);
 	Vec3 pos = Vec3(0, 0, 0); F32 range = 10.0f;
 	F32 innerCone = 0.0f; F32 outerCone = 0.0f;
+	/// Rect area light (LightType::Rect): size of the emitting rectangle in world units. Its
+	/// normal is dir (same 'towards the light' convention as the spot cone), emissive on the
+	/// front side only; the tangent frame is derived from the normal.
+	F32 areaWidth = 1.0f; F32 areaHeight = 1.0f;
 	bool shadowEnabled = false; ///< Enable cascaded shadow maps for this light.
 };
 

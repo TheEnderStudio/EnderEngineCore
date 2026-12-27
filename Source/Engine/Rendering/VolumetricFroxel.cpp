@@ -220,7 +220,8 @@ float3 LocalLightScattering(float3 p, float3 rayDir, float g)
         const float4 PR = g_Lights[i * 4 + 2];
         const float4 CA = g_Lights[i * 4 + 3];
         const float type = DT.a;
-        if (type < 0.5) continue; // directional: the sun, handled separately (it has shadows)
+        if (type > 2.5) continue; // rect area lights: not in the volumetric pass yet
+		if (type < 0.5) continue; // directional: the sun, handled separately (it has shadows)
         const float3 toL = PR.xyz - p;
         const float d = length(toL);
         const float3 Ldir = toL / max(d, 1e-4);

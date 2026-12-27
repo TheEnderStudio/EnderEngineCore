@@ -1,4 +1,4 @@
-﻿#include <Engine/Core/Core.hpp>
+#include <Engine/Core/Core.hpp>
 #include <Engine/Core/Log.hpp>
 #include <Engine/Core/Extension.hpp>
 #include <Engine/Core/Crash.h>
@@ -382,6 +382,22 @@ float4 main(PSIn i) : SV_TARGET {
 	Vector<LightHandle> extraLightHandles;
 	Vector<LightDesc> extraLightDescs;
 	bool extraLightsEnabled = false;
+	// ---- rectangular area light demo (representative-point shading) ----
+	LightHandle areaLightHandle;
+	LightDesc areaLight;
+	{
+		areaLight.type = LightType::Rect;
+		areaLight.color = Vec3(0.65f, 0.8f, 1.0f);
+		areaLight.intensity = 5.0f;
+		areaLight.pos = Vec3(12.0f, -11.0f, 16.0f);
+		areaLight.dir = Vec3(0.0f, 1.0f, 0.0f);   // emits along -dir = straight down
+		areaLight.range = 18.0f;
+		areaLight.areaWidth = 4.0f;
+		areaLight.areaHeight = 2.5f;
+		if (auto ar = renderer.createLight(areaLight); ar.isOk()) areaLightHandle = ar.value();
+	}
+	bool areaLightEnabled = true;
+	float areaLightIntensity = 5.0f;
 	// State the DebugUI edits; applied to the light and its marker every frame.
 	bool testLightEnabled = true;
 	bool testLightSpot = true; // a spot by default: its cone has a shadow map
@@ -1519,6 +1535,10 @@ HALT
 			bool changed = false;
 			if (debugUI.checkbox("Test Light Enabled", &testLightEnabled)) changed = true;
 	changed |= debugUI.checkbox("Extra Tiled Lights (20)", &extraLightsEnabled);
+	changed |= debugUI.checkbox("Area Light", &areaLightEnabled);
+	changed |= debugUI.sliderFloat("Area Light Intensity", &areaLightIntensity, 0.0f, 30.0f);
+	changed |= debugUI.sliderFloat("Area Light Width", &areaLight.areaWidth, 0.5f, 16.0f);
+	changed |= debugUI.sliderFloat("Area Light Height", &areaLight.areaHeight, 0.5f, 16.0f);
 			if (debugUI.checkbox("Test Light Spot", &testLightSpot)) changed = true;
 			if (debugUI.checkbox("Test Light Orbit", &testLightOrbit)) changed = true;
 			changed |= debugUI.sliderFloat("Light Intensity", &testLightIntensity, 0.0f, 60.0f);
@@ -1871,6 +1891,12 @@ HALT
 		LightDesc el = extraLightDescs[i];
 		el.intensity = extraLightsEnabled ? el.intensity : 0.0f;
 		renderer.updateLight(extraLightHandles[i], el);
+	}
+	// ---- area light demo: push the DebugUI state into the light ----
+	if (areaLightHandle.isValid()) {
+		LightDesc al = areaLight;
+		al.intensity = areaLightEnabled ? areaLightIntensity : 0.0f;
+		renderer.updateLight(areaLightHandle, al);
 	}
 	}
 

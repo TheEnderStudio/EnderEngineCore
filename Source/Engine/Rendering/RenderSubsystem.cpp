@@ -678,7 +678,7 @@ float3 DoLight(float3 wp, float3 N, float3 V, float3 bc, float m, float r, float
             Ldir = toL / max(d, 0.001);
             att = 1.0 / (1.0 + 0.09 * d + 0.032 * d * d);
         }
-        else
+        else if (lt < 2.5)
         {
             float3 toL = L.PR.xyz - wp;
             float d = length(toL);
@@ -690,12 +690,30 @@ float3 DoLight(float3 wp, float3 N, float3 V, float3 bc, float m, float r, float
             att = sf / (1.0 + 0.09 * d + 0.032 * d * d);
         }
 
+        else
+        {
+            // Rect area light: representative point (the closest point on the rectangle to the
+            // shading point) shaded like a point light, times the emitter's facing cosine.
+            const float3 n = normalize(-L.DT.xyz);   // emitting normal (dir points at the light)
+            const float3 c = L.PR.xyz;
+            const float2 he = max(L.CA.xy, 1e-3);    // half extents
+            const float3 t = normalize(cross(abs(n.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0), n));
+            const float3 b = cross(n, t);
+            const float3 rel = wp - c;
+            const float2 cl = clamp(float2(dot(rel, t), dot(rel, b)), -he, he);
+            const float3 q = c + t * cl.x + b * cl.y;
+            const float3 toL = q - wp;
+            const float d = length(toL);
+            Ldir = toL / max(d, 0.001);
+            const float facing = saturate(dot(-Ldir, n));
+            att = facing / (1.0 + 0.09 * d + 0.032 * d * d);
+        }
 	float NdotL = saturate((dot(N, Ldir) + wrap) * invWrap);
         float3 diff = bc * (1.0 - m);
         float3 spec = DirectSpecular(N, V, Ldir, F0, r) * saturate(dot(N, Ldir));
         float shadow = 1.0;
         if (lt < 0.5) shadow = SampleShadow(wp, N, Ldir);
-		else shadow = LocalLightShadow(wp, L.CA.z, L.PR.xyz, L.CA.w); // spot: 1 slice, point: 6 (cube)
+		else if (lt < 2.5) shadow = LocalLightShadow(wp, L.CA.z, L.PR.xyz, L.CA.w); // spot: 1 slice, point: 6 (cube)
         col += (diff * NdotL + spec) * lc * intensity * att * shadow;
     }
     return col;
@@ -3059,18 +3077,31 @@ CameraHandle RenderSubsystem::activeCamera() const { return m_backend->camHandle
 
 // LightData::CA packs (innerCone, outerCone, localShadowSlice, reserved): the slice index is
 // written by assignLocalShadowSlices() and read by the shading and the volumetric shaders.
+/// @brief Packs a LightDesc into its GPU LightData.
+///
+/// Rect area lights reuse the CA slot: CA.xy = half extents (CA.z/w stay free for the shadow
+/// slice assignment, which clears them to -1/0 for lights without a map).
+static LightData packLightData(const LightDesc& d) {
+	LightData lc;
+	lc.CI = Vec4(d.color, d.intensity);
+	lc.DT = Vec4(d.dir, (F32)(UInt8)d.type);
+	lc.PR = Vec4(d.pos, d.range);
+	if (d.type == LightType::Rect) lc.CA = Vec4(d.areaWidth * 0.5f, d.areaHeight * 0.5f, -1.0f, 0.0f);
+	else lc.CA = Vec4(d.innerCone, d.outerCone, -1.0f, 0.0f);
+	return lc;
+}
 Result<LightHandle, RenderError> RenderSubsystem::createLight(const LightDesc& d) {
 	if (!m_backend->ok) return RenderError::NotInitialized;
 	if (m_backend->activeLights.size() >= MaxLights) return RenderError::PoolExhausted;
 	RenderLightData ld; ld.desc = d; auto a = m_backend->lights.allocate(); *m_backend->lights.getUnchecked(a.index) = ld;
 	LightHandle h{ a.index, a.generation }; m_backend->activeLights.push_back(h);
 	UInt32 i = (UInt32)m_backend->activeLights.size() - 1;
-	auto& lc = m_backend->lcBuf.lights[i]; lc.CI = Vec4(d.color, d.intensity); lc.DT = Vec4(d.dir, (F32)(UInt8)d.type); lc.PR = Vec4(d.pos, d.range); lc.CA = Vec4(d.innerCone, d.outerCone, -1.0f, 0.0f);
+	auto& lc = m_backend->lcBuf.lights[i]; lc = packLightData(d);
 	return h;
 }
 Result<void, RenderError> RenderSubsystem::updateLight(LightHandle h, const LightDesc& d) {
 	auto* ld = m_backend->lights.get(h.index, h.generation); if (!ld) return RenderError::LightNotFound;
-	ld->desc = d; for (size_t i = 0; i < m_backend->activeLights.size(); ++i) { if (m_backend->activeLights[i] == h) { auto& lc = m_backend->lcBuf.lights[i]; lc.CI = Vec4(d.color, d.intensity); lc.DT = Vec4(d.dir, (F32)(UInt8)d.type); lc.PR = Vec4(d.pos, d.range); lc.CA = Vec4(d.innerCone, d.outerCone, -1.0f, 0.0f); break; } }
+	ld->desc = d; for (size_t i = 0; i < m_backend->activeLights.size(); ++i) { if (m_backend->activeLights[i] == h) { auto& lc = m_backend->lcBuf.lights[i]; lc = packLightData(d); break; } }
 	return {};
 }
 void RenderSubsystem::setAmbientLight(const Vec3& c, F32 i) {
