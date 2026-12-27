@@ -1,4 +1,4 @@
-#include <Engine/Core/Core.hpp>
+﻿#include <Engine/Core/Core.hpp>
 #include <Engine/Core/Log.hpp>
 #include <Engine/Core/Extension.hpp>
 #include <Engine/Core/Crash.h>
@@ -779,7 +779,7 @@ taa.initialize();
 	AudioSubsystem audio;
 	audio.initialize();
 
-	// Collision audio: any dynamic鈫攕tatic contact plays Collision.wav at contact point
+	// Collision audio: any dynamic<->tatic contact plays Collision.wav at contact point
 	Object physicsObj;
 	physicsWorld.registerObject(physicsObj);
 	auto subId = physicsWorld.subscribe<PhysicsContactEvent>(physicsObj, [&](const PhysicsContactEvent& e) {
@@ -1970,7 +1970,7 @@ HALT
 			audio.setListener(fly.pos, fwd, up);
 		}
 		audio.update(dt); // triggers occlusion raycasts on main thread
-		musicCtl.update(dt); // AdaptiveMusic DSL 鎵ц鍣?
+		musicCtl.update(dt); // AdaptiveMusic DSL 执行器
 
 		// Physics: step simulation + build instance transforms
 		if (modelLoadCompleted.load(std::memory_order_acquire)) {
