@@ -1428,6 +1428,17 @@ HALT
 			}
 			if (changed) renderer.setShadowParams(pcfRadius, cascadeBlend, biasBase, biasSlope);
 		}
+	// ---- PCSS: percentage-closer soft shadows for the sun (raster cascades) ----
+	{
+		const Vec4 pcss = renderer.pcssParams();
+		bool pcssOn = pcss.x > 0.5f;
+		float pcssAngle = pcss.y, pcssSearch = pcss.z, pcssMinPen = pcss.w;
+		bool pcssChanged = debugUI.checkbox("PCSS Soft Shadows (sun)", &pcssOn);
+		pcssChanged |= debugUI.sliderFloat("PCSS Light Angle (deg)", &pcssAngle, 0.1f, 10.0f);
+		pcssChanged |= debugUI.sliderFloat("PCSS Search Radius (texels)", &pcssSearch, 2.0f, 64.0f);
+		pcssChanged |= debugUI.sliderFloat("PCSS Min Penumbra (texels)", &pcssMinPen, 0.0f, 8.0f);
+		if (pcssChanged) renderer.setPcssParams(pcssOn, pcssAngle, pcssSearch, pcssMinPen);
+	}
 		// Caster reach: how much world distance is added to each cascade's light-space depth
 		// range. At 0 the box is fitted to the camera slice alone, so a caster just above a
 		// receiver is clipped out of the near cascades and its shadow fades away as the

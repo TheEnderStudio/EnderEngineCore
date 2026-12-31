@@ -1,4 +1,4 @@
-﻿#include <Rendering/RenderSubsystem.hpp>
+#include <Rendering/RenderSubsystem.hpp>
 #include <Core/Log.hpp>
 #include <Core/Crash.h>
 #include <Core/Allocation.hpp>
@@ -439,6 +439,7 @@ cbuffer Frame : register(b0)
     float4   g_ContactParams;   // x = normal offset, y = contact length, z = strength, w = fade distance
     float4   g_LightParams;     // x = diffuse wrap (0 = Lambert, 1 = half-Lambert), y = shadow debug view
 float4x4 g_LocalShadowVP[12]; // world -> that light's shadow UV/depth (CA.z + face)
+float4 g_PcssParams; // x = enabled, y = light angular diameter (deg), z = search radius texels, w = min penumbra texels
 };
 
 // Diffuse irradiance of the analytic sky (the same closed form the mesh shader and
@@ -628,6 +629,59 @@ float ShadowTexelWorldSize(uint c)
     return 1.0 / max(length(duvdx) * (float)sw, 1e-6);
 }
 
+// ---------------------------------------------------------------------------
+// PCSS: percentage-closer soft shadows for the sun's cascades.
+//   1) blocker search: a rotated Vogel-disc of 16 taps over the search region. Stored
+//      depths nearer to the light than the receiver are blockers; their mean depth is
+//      how far the occluder sits from the lit point.
+//   2) the penumbra grows with that distance:
+//        penumbra = (zRecv - zBlk) * worldPerDepth * tan(half light angle) / texelWorld
+//   3) PCF with the clamped penumbra radius. No blocker -> fully lit.
+// ---------------------------------------------------------------------------
+float4 PcssBlockerSearch(uint c, float3 uvDepth, float searchTexels)
+{
+    uint sw = 1, sh = 1, se = 1;
+    g_ShadowMap.GetDimensions(sw, sh, se);
+    const float2 dim = max(float2(sw, sh), 1.0);
+    const float2 texel = 1.0 / dim;
+
+    // Per-pixel rotation (interleaved gradient noise) to hide the tap pattern.
+    const float2 pix = floor(uvDepth.xy * dim);
+    const float ang = frac(52.9829189 * frac(dot(pix, float2(0.06711056, 0.00583715)))) * 6.2831853;
+    const float ca = cos(ang), sa = sin(ang);
+
+    float sum = 0.0, cnt = 0.0;
+    [unroll]
+    for (int i = 0; i < 16; ++i)
+    {
+        const float r = sqrt(((float)i + 0.5) / 16.0);
+        const float a = (float)i * 2.39996323;     // golden angle
+        const float2 o = float2(cos(a), sin(a)) * r;
+        const float2 ro = float2(o.x * ca - o.y * sa, o.x * sa + o.y * ca);
+        const float2 uv = uvDepth.xy + ro * searchTexels * texel;
+        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) continue;
+        const int2 t = clamp(int2(uv * dim), int2(0, 0), int2(dim) - 1);
+        const float d = g_ShadowMapDepth.Load(int4(t, (int)c, 0));
+        if (d < uvDepth.z - 0.0002) { sum += d; cnt += 1.0; }
+    }
+    return float4(sum / max(cnt, 1.0), cnt, 0.0, 0.0);
+}
+
+float PcssShadowCascade(uint c, float3 uvDepth)
+{
+    const float4 bl = PcssBlockerSearch(c, uvDepth, g_PcssParams.z);
+    if (bl.y <= 0.5) return 1.0;   // nothing blocks the light in the search region
+
+    // World units per shadow-map depth unit: the cascade projection is orthographic, so
+    // row 2 of the UV-depth matrix is the depth gradient (units per world unit).
+    const float depthWorld = 1.0 / max(length(g_ShadowMapUVDepth[c][2].xyz), 1e-8);
+    const float texelWorld = max(ShadowTexelWorldSize(c), 1e-6);
+    const float tanHalf = tan(radians(g_PcssParams.y) * 0.5);
+    const float pen = (uvDepth.z - bl.x) * depthWorld * tanHalf / texelWorld;
+    const float radius = clamp(pen, g_PcssParams.w, g_PcssParams.z);
+    return SampleShadowCascade(c, uvDepth, radius);
+}
+
 // Contact shadows: a short ray march in shadow map space along the light direction.
 //
 // The biased lookup answers "is there an occluder along the light direction"; anything
@@ -703,7 +757,9 @@ float SampleShadow(float3 wp, float3 N, float3 Ldir)
 
     float4 sc = mul(g_ShadowMapUVDepth[c], float4(spos, 1.0));
     sc.xyz /= max(sc.w, 1e-6);
-    float shadow = SampleShadowCascade(c, float3(sc.xy, sc.z - bias), g_ShadowParams.x);
+    float shadow;
+    if (g_PcssParams.x > 0.5) shadow = PcssShadowCascade(c, float3(sc.xy, sc.z - bias));
+    else shadow = SampleShadowCascade(c, float3(sc.xy, sc.z - bias), g_ShadowParams.x);
 
     // Cascade blend: near the far end of a cascade, fade into the next one, so the
     // boundary - where resolution, bias and PCF footprint all change at once - is not
@@ -717,7 +773,8 @@ float SampleShadow(float3 wp, float3 N, float3 Ldir)
         {
             float4 sn = mul(g_ShadowMapUVDepth[c + 1], float4(spos, 1.0));
             sn.xyz /= max(sn.w, 1e-6);
-            shadow = lerp(shadow, SampleShadowCascade(c + 1, float3(sn.xy, sn.z - bias), g_ShadowParams.x), bw);
+            if (g_PcssParams.x > 0.5) shadow = lerp(shadow, PcssShadowCascade(c + 1, float3(sn.xy, sn.z - bias)), bw);
+            else shadow = lerp(shadow, SampleShadowCascade(c + 1, float3(sn.xy, sn.z - bias), g_ShadowParams.x), bw);
         }
     }
 
@@ -1433,6 +1490,9 @@ struct RenderSubsystem::RenderBackend {
 	bool envMirrorY = false;    ///< Mirror the sky about the world's up axis.
 	/// Cascaded shadow quality and bias (FrameConstants::shadowParams).
 	Vec4 shadowParams = Vec4(1.0f, 0.15f, 0.002f, 2.0f);
+	/// PCSS soft shadows (FrameConstants::pcssParams): x = enabled, y = light angular diameter
+	/// in degrees, z = blocker search radius in texels, w = minimum penumbra radius in texels.
+	Vec4 pcssParams = Vec4(1.0f, 1.5f, 24.0f, 1.0f);
 	/// Contact shadows + normal offset (FrameConstants::contactParams).
 	Vec4 contactParams = Vec4(1.5f, 24.0f, 0.5f, 50.0f);
 	/// Raster-only diagnostic view of the cascaded shadow path (FrameConstants::lightParams.y):
@@ -1478,6 +1538,7 @@ struct RenderSubsystem::RenderBackend {
 		for (int i = 0; i < 8; ++i) fc.skyCorners[i] = skyDesc.has_value() ? skyDesc->corners[i] : fc.ambient;
 		fc.envParams = Vec4(envEnabled ? 1.0f : 0.0f, envMipScale, envDebug ? 1.0f : 0.0f, envIntensity);
 		fc.shadowParams = shadowParams;
+	fc.pcssParams = pcssParams;
 		fc.contactParams = contactParams;
 		fc.lightParams = Vec4(diffuseWrap, (F32)shadowDebug, 0.0f, 0.0f);
 	// Spot light shadow matrices: the shading path uses the same ones the volumetric pass
@@ -3669,6 +3730,13 @@ void RenderSubsystem::setShadowParams(F32 pcfRadiusTexels, F32 cascadeBlend, F32
 		std::clamp(biasSlope, 0.0f, 16.0f));
 }
 Vec4 RenderSubsystem::shadowParams() const { return m_backend->shadowParams; }
+void RenderSubsystem::setPcssParams(bool enable, F32 lightAngleDeg, F32 searchRadiusTexels, F32 minPenumbraTexels) {
+	m_backend->pcssParams = Vec4(enable ? 1.0f : 0.0f,
+		std::clamp(lightAngleDeg, 0.0f, 30.0f),
+		std::clamp(searchRadiusTexels, 1.0f, 64.0f),
+		std::clamp(minPenumbraTexels, 0.0f, 16.0f));
+}
+Vec4 RenderSubsystem::pcssParams() const { return m_backend->pcssParams; }
 void RenderSubsystem::setContactShadows(F32 normalOffsetTexels, F32 lengthTexels, F32 strength, F32 fadeDistance) {
 	m_backend->contactParams = Vec4(
 		std::clamp(normalOffsetTexels, 0.0f, 8.0f),

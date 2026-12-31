@@ -695,6 +695,15 @@ public:
 	void setShadowParams(F32 pcfRadiusTexels, F32 cascadeBlend, F32 biasBase, F32 biasSlope);
 	EE_NODISCARD Vec4 shadowParams() const;
 	/**
+	 * @brief PCSS soft shadows for the raster cascaded sun (FrameConstants::pcssParams).
+	 * @param enable             Turn PCSS on; off restores the fixed-radius PCF.
+	 * @param lightAngleDeg      Angular diameter of the light in degrees; wider = softer penumbra.
+	 * @param searchRadiusTexels Blocker search radius in shadow map texels.
+	 * @param minPenumbraTexels  Minimum PCF radius in texels (keeps contact shadows filtered).
+	 */
+	void setPcssParams(bool enable, F32 lightAngleDeg, F32 searchRadiusTexels, F32 minPenumbraTexels);
+	EE_NODISCARD Vec4 pcssParams() const;
+	/**
 	 * @brief Contact shadows and the normal offset for the cascaded shadow lookup.
 	 *
 	 * The single biased shadow lookup answers "is there an occluder along the light

@@ -371,6 +371,10 @@ struct alignas(16) FrameConstants {
 	/// A light's slice index is packed in LightData::CA.z (-1 = no shadow). Appended at the
 	/// end so shaders that do not read them keep working unchanged.
 	Mat4 localShadowVP[kLocalShadowMatrixCount] = {};
+	/// PCSS soft shadows for the raster cascaded sun: x = enabled, y = light angular diameter in
+	/// degrees (the penumbra grows with receiver-blocker depth distance), z = blocker search radius
+	/// in shadow map texels, w = minimum penumbra radius in texels. Appended at the end.
+	Vec4 pcssParams = Vec4(0.0f, 1.5f, 24.0f, 1.0f);
 };
 
 
