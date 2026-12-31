@@ -11,6 +11,7 @@
 #include <Engine/Jobs/JobSubsystem.hpp>
 #include <Engine/Jobs/JobEvents.hpp>
 #include <Engine/PostProcess/PostProcessSubsystem.hpp>
+#include <Engine/PostProcess/PixelPostEffect.hpp>
 #include <Engine/UI/UISubsystem.hpp>
 #include <Engine/Utilities/FontLoader.hpp>
 #include <Engine/Utilities/ImageLoader.hpp>
@@ -302,42 +303,32 @@ int WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int)
 			u->inputChar(static_cast<char>(cp));
 		});
 
-	// Custom post-process shader (chromatic aberration + scanlines, retro CRT look)
-	static const char* g_CustomPS = R"(
-Texture2D g_HDR : register(t0); Texture2D g_Bloom : register(t1); SamplerState g_HDR_sampler : register(s0);
-cbuffer PP : register(b0) { uint g_Mode; float g_Exp; float g_Gamma; float g_Vig; float g_Sat; float g_BloomI; float g_BloomT; float g_BloomR; };
-float3 Reinhard(float3 c) { return c/(1.0+c); }
-float3 Uncharted2(float3 c) { float3 a=c*(c*0.15+0.025)+0.004; float3 b=c*(c*0.15+0.5)+1.0; return a/b; }
-float3 ACES(float3 c) { float3 a=c*(c*2.51+0.03); float3 b=c*(c*2.43+0.59)+0.14; return saturate(a/b); }
+	// CRT layer: chromatic aberration + scanlines, implemented as an IPostEffect (PixelPostEffect).
+// Pre-tone-map: reads the HDR colour from the previous layer and returns the filtered colour.
+static const char* g_CrtPS = R"(
+Texture2D<float4> g_Input : register(t0);
+SamplerState      g_Input_sampler : register(s0);
 struct PSIn { float4 Pos : SV_POSITION; float2 UV : TEXCOORD0; };
 float4 main(PSIn i) : SV_TARGET {
-    // Chromatic aberration: sample R/G/B at slightly different UV offsets
+    // Chromatic aberration: sample R/G/B at slightly different UV offsets.
     float2 d = (i.UV - 0.5) * 0.015;
-    float r = g_HDR.Sample(g_HDR_sampler, i.UV + d).r;
-    float g = g_HDR.Sample(g_HDR_sampler, i.UV).g;
-    float b = g_HDR.Sample(g_HDR_sampler, i.UV - d).b;
-    float3 hdr = float3(r,g,b) * g_Exp + g_Bloom.Sample(g_HDR_sampler, i.UV).rgb * g_BloomI;
-
-    float3 c;
-    if(g_Mode==1) c=Reinhard(hdr); else if(g_Mode==2) c=Uncharted2(hdr); else if(g_Mode==3) c=ACES(hdr); else c=hdr;
-
-    // Scanlines
-    float scanline = sin(i.UV.y * 800.0) * 0.03 + 0.97;
-    c *= scanline;
-
-    // Vignette
-    float2 uv2 = i.UV * 2.0 - 1.0; c *= saturate(1.0 - dot(uv2,uv2) * g_Vig);
-
-    // Gamma
-    c = pow(max(c, 0.0), 1.0 / g_Gamma);
-
-    // Saturation
-    float lum2 = dot(c, float3(0.299,0.587,0.114));
-    c = lerp(float3(lum2,lum2,lum2), c, g_Sat);
-
+    float r = g_Input.Sample(g_Input_sampler, i.UV + d).r;
+    float g = g_Input.Sample(g_Input_sampler, i.UV).g;
+    float b = g_Input.Sample(g_Input_sampler, i.UV - d).b;
+    float3 c = float3(r, g, b);
+    // Scanlines.
+    c *= sin(i.UV.y * 800.0) * 0.03 + 0.97;
     return float4(c, 1.0);
 }
 )";
+
+	// CRT as a post-process layer (IPostEffect): the shader only sees the colour it is handed.
+	auto crtEffect = std::make_unique<PostProcess::PixelPostEffect>("CRT", g_CrtPS);
+	crtEffect->attachToRenderer(&renderer);
+	if (auto cr = crtEffect->initialize(); cr.isErr()) EError("CRT effect: initialisation failed");
+	PostProcess::PixelPostEffect* crt = crtEffect.get();
+	postProcess.stack().add(std::move(crtEffect));
+	bool crtEnabled = true;
 
 	// --- Camera ---
 	FlyCamera fly;
@@ -1132,7 +1123,6 @@ HALT
 	{
 		debugUI.beginWindow("Post-Process");
 		bool changed = false;
-		bool customChanged = false;
 		checkIfChanged<F32>(ppCfg.toneMap.exposure, changed, [&](F32& v) { debugUI.sliderFloat("Exposure", &v, 0.1f, 5.0f); });
 		{
 			static const char* kToneMapNames[] = { "None", "Reinhard", "Uncharted2", "ACES" };
@@ -1148,21 +1138,17 @@ HALT
 		checkIfChanged<F32>(ppCfg.bloom.intensity, changed, [&](F32& v) { debugUI.sliderFloat("Bloom Intensity", &v, 0, 2.0f); });
 		checkIfChanged<F32>(ppCfg.bloom.radius, changed, [&](F32& v) { debugUI.sliderFloat("Bloom Radius", &v, 0, 8.0f); });
 		debugUI.text("MSAA: {}x", (int)ppCfg.sampleCount);
-		checkIfChanged<String>(ppCfg.customShader, customChanged, [&](String& v) { String str = fmt::format("Custom: {}", v.empty() ? "OFF" : "ON"); if (debugUI.button(str.c_str())) { v = v.empty() ? g_CustomPS : ""; } });
+		if (debugUI.checkbox("CRT (IPostEffect)", &crtEnabled)) crt->setEnabled(crtEnabled);
 		if (debugUI.button("Reset")) {
 			ppCfg.toneMap.exposure = 1.0f; ppCfg.toneMap.gamma = 2.2f;
 			ppCfg.toneMap.vignette = 0; ppCfg.toneMap.saturation = 1.0f;
 			ppCfg.bloom.enabled = true; ppCfg.bloom.intensity = 0.5f;
-			ppCfg.bloom.radius = 2.0f; ppCfg.customShader = "";
+			ppCfg.bloom.radius = 2.0f;
+			crtEnabled = true; crt->setEnabled(true);
 			changed = true;
-			customChanged = true;
 		}
-		if (changed || customChanged) {
+		if (changed) {
 			postProcess.setConfig(ppCfg);
-		}
-		if (customChanged) {
-			postProcess.setCustomShader(ppCfg.customShader);
-			postProcess.rebuildPSO();
 		}
 		// ---- Temporal anti-aliasing -------------------------------------------
 		{

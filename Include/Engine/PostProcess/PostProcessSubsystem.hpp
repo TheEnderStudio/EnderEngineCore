@@ -3,6 +3,7 @@
 #include <Core/Subsystem.hpp>
 #include "Errors.hpp"
 #include "PostProcessTypes.hpp"
+#include "PostProcessStack.hpp"
 
 EE_NAMESPACE_POSTPROCESS_BEGIN
 
@@ -91,6 +92,11 @@ public:
 	void resetAutoExposure();
 
 	void setFogInput(void* scatteringSRV, bool enabled, UInt32 debugMode = 0);
+
+	/// @brief The ordered layer stack (IPostEffect) that runs on the HDR colour before tone mapping.
+	PostProcessStack& stack();
+	/// @brief Depth SRV handed to the layer stack as PostEffectFrame::depthSRV (call per frame).
+	void setEffectSceneDepth(void* depthSRV);
 
 	/// @brief Execute the post-process pipeline.
 	void execute();

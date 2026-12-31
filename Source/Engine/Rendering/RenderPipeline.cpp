@@ -678,6 +678,7 @@ RenderPipeline::RenderPipeline(Jobs::JobExecutor& executor, const RenderPipeline
 			pf.cameraPos = frame.cameraPos;
 			pf.jitterNDC = renderer.projectionJitter();
 			c->postChain->render(pf);
+			c->postProcess->setEffectSceneDepth(pf.depthSRV);
 		}
 		c->postProcess->execute();
 		return {};

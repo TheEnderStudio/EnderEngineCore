@@ -240,6 +240,9 @@ struct PostProcessSubsystem::Impl {
 	UInt32 fogDebugMode = 0;
 
 	UInt32 w=0, h=0; PostProcessConfig cfg; bool ok=false;
+	PostProcessStack stack;
+	UInt32 effectFrameIndex = 0;
+	void* effectDepthSRV = nullptr;
 
 	D::RefCntAutoPtr<D::IShader> mkShader(const char* s, D::SHADER_TYPE t, const char* n) {
 		D::ShaderCreateInfo ci; ci.Desc.ShaderType=t; ci.Desc.Name=n; ci.Desc.UseCombinedTextureSamplers=true;
@@ -626,12 +629,34 @@ void PostProcessSubsystem::execute() {
 	}
 
 	p.exeBloom();
+
+	// ---- post-process layer stack (IPostEffect): runs on the HDR colour just before the tone map.
+	// Bloom was built from the original scene above; the stack output becomes the tone map input.
+	// Effects only see the colour handed to them plus PostEffectFrame, so their order is free.
+	if (p.stack.count() > 0) {
+		PostEffectFrame ef{};
+		ef.width = p.w; ef.height = p.h;
+		ef.frameIndex = p.effectFrameIndex++;
+		ef.deltaTime = p.cfg.autoExposure.deltaTime;
+		ef.depthSRV = p.effectDepthSRV;
+		void* stacked = p.stack.run(ef, sceneSRV);
+		if (stacked) {
+			sceneSRV = static_cast<D::ITextureView*>(stacked);
+			if (p.srbTM) {
+				if (auto* pv = p.srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_HDR"))
+					pv->Set(sceneSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+			}
+		}
+	}
 	{ void*m=nullptr; p.ctx->MapBuffer(p.cbTM,D::MAP_WRITE,D::MAP_FLAG_DISCARD,m);
 		if(m){float b[24]={(float)(UInt32)p.cfg.toneMap.mode,p.cfg.toneMap.exposure,p.cfg.toneMap.gamma,p.cfg.toneMap.vignette,p.cfg.toneMap.saturation,p.cfg.toneMap.contrast,p.cfg.bloom.intensity,p.cfg.bloom.threshold,p.cfg.bloom.radius,0,0,0,(p.fogEnabled?1.0f:0.0f),(float)p.fogDebugMode,(autoExpoOn?1.0f:0.0f),p.ssaoStrength,p.ssrStrength,0,0,0,p.ssgiStrength,0,0,0}; memcpy(m,b,96); p.ctx->UnmapBuffer(p.cbTM,D::MAP_WRITE);} }
 	p.ctx->SetRenderTargets(1,&rtvP,nullptr,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 	p.ctx->SetPipelineState(p.psoTM); p.ctx->CommitShaderResources(p.srbTM,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 	D::DrawAttribs da; da.NumVertices=3; da.Flags=D::DRAW_FLAG_VERIFY_ALL; p.ctx->Draw(da);
 }
+
+PostProcessStack& PostProcessSubsystem::stack() { return m_impl->stack; }
+void PostProcessSubsystem::setEffectSceneDepth(void* depthSRV) { m_impl->effectDepthSRV = depthSRV; }
 
 void PostProcessSubsystem::setDeltaTime(F32 dt) {
 	// The exposure adaptation runs on the GPU, so the frame time has to be handed in as data.
