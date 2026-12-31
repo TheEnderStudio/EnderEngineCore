@@ -30,6 +30,7 @@
 #include <Engine/PostProcess/PostFXShared.hpp>
 #include <Engine/PostProcess/SsaoSubsystem.hpp>
 #include <Engine/PostProcess/SsrSubsystem.hpp>
+#include <Engine/PostProcess/SsgiSubsystem.hpp>
 #include <Engine/PostProcess/DofSubsystem.hpp>
 #include <Engine/PostProcess/PostFXChain.hpp>
 
@@ -417,6 +418,7 @@ PostProcess::TemporalAASubsystem taa;
 	PostProcess::PostFXShared postFX; // shared by TAA and SSAO
 	PostProcess::SsaoSubsystem ssao;
 	PostProcess::SsrSubsystem ssr;
+	PostProcess::SsgiSubsystem ssgi;
 	PostProcess::DofSubsystem dof;
 	PostProcess::PostFXChain postChain;
 	shadow.attachToRenderer(&renderer);
@@ -447,6 +449,12 @@ taa.initialize();
 	ssr.setStrength(0.75f);
 	ssr.setRoughnessThreshold(0.2f);
 	ssr.initialize();
+	ssgi.attachToRenderer(&renderer);
+	ssgi.setPostFX(&postFX);
+	ssgi.setEnabled(true);
+	ssgi.setStrength(0.35f);
+	ssgi.setRadius(4.0f);
+	ssgi.initialize();
 	dof.attachToRenderer(&renderer);
 	dof.setPostFX(&postFX);
 	dof.setEnabled(false);
@@ -459,6 +467,7 @@ taa.initialize();
 	postChain.setTAA(&taa);
 	postChain.setSsao(&ssao);
 	postChain.setSsr(&ssr);
+	postChain.setSsgi(&ssgi);
 	postChain.setDof(&dof);
 	postChain.setPostProcess(&postProcess);
 
@@ -1184,6 +1193,18 @@ HALT
 				if (debugUI.sliderFloat("SSR Roughness Threshold", &rTh, 0.0f, 1.0f)) ssr.setRoughnessThreshold(rTh);
 				float rStab = ssr.temporalStability();
 				if (debugUI.sliderFloat("SSR Temporal Stability", &rStab, 0.0f, 1.0f)) ssr.setTemporalStability(rStab);
+	// ---- SSGI ----
+	{
+		bool gOn = ssgi.enabled();
+		if (debugUI.checkbox("SSGI", &gOn)) ssgi.setEnabled(gOn);
+		float gStr = ssgi.strength();
+		if (debugUI.sliderFloat("SSGI Strength", &gStr, 0.0f, 2.0f)) ssgi.setStrength(gStr);
+		float gRad = ssgi.radius();
+		if (debugUI.sliderFloat("SSGI Radius (world)", &gRad, 0.5f, 20.0f)) ssgi.setRadius(gRad);
+		float gStab = ssgi.temporalStability();
+		if (debugUI.sliderFloat("SSGI Temporal Stability", &gStab, 0.0f, 0.98f)) ssgi.setTemporalStability(gStab);
+		if (debugUI.button("Reset SSGI history")) ssgi.resetHistory();
+	}
 			// ---- depth of field ----
 			{
 				bool dOn = dof.enabled();
@@ -1283,9 +1304,9 @@ HALT
 			changed |= debugUI.sliderFloat("Fog Noise Speed", &vc.noiseSpeed, 0.0f, 2.0f);
 			// Debug views: 0 = lit scene, 1 = in-scattering, 2 = transmittance, 3 = both.
 			{
-				static const char* kFogDebugNames[] = { "Off", "In-Scattering", "Transmittance", "Both", "Spot Shadow", "SSAO", "Normals", "SSR" };
-				if (debugUI.button(fmt::format("Fog Debug View: {}", kFogDebugNames[vc.debugMode % 8]).c_str())) {
-					vc.debugMode = (vc.debugMode + 1) % 8;
+				static const char* kFogDebugNames[] = { "Off", "In-Scattering", "Transmittance", "Both", "Spot Shadow", "SSAO", "Normals", "SSR", "SSGI" };
+				if (debugUI.button(fmt::format("Fog Debug View: {}", kFogDebugNames[vc.debugMode % 9]).c_str())) {
+					vc.debugMode = (vc.debugMode + 1) % 9;
 					changed = true;
 				}
 			}
@@ -2353,6 +2374,7 @@ HALT
 	renderer.shutdown();
 	dof.shutdown();
 	ssr.shutdown();
+	ssgi.shutdown();
 	ssao.shutdown();
 	taa.shutdown();
 	postFX.shutdown();

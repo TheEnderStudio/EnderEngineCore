@@ -76,6 +76,8 @@ public:
 
 	/// @brief SSR radiance (rgb) + confidence (a) from the SSR pass; strength 0 disables it.
 	void setSsrInput(void* ssrSRV, F32 strength);
+	/// @brief SSGI indirect radiance (rgb) from the SSGI pass; strength 0 disables it.
+	void setSsgiInput(void* ssgiSRV, F32 strength);
 	/// @brief The reconstructed normals, only consumed by the SSAO debug view.
 	void setSsaoNormalSRV(void* srv);
 	/// @brief Which debug view replaces the lit image (PostDebugView).

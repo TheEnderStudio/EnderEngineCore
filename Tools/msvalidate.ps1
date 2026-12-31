@@ -50,6 +50,11 @@ $sources = @{
     'Source/Engine/PostProcess/DepthNormalPass.cpp' = @(
         @{ name = 'g_DepthNormalCS'; profile = 'cs_6_5' }
     )
+    'Source/Engine/PostProcess/SsgiSubsystem.cpp' = @(
+        @{ name = 'g_SsgiCS';     profile = 'cs_6_5' },
+        @{ name = 'g_SsgiBlurCS'; profile = 'cs_6_5' },
+        @{ name = 'g_SsgiTemporalCS'; profile = 'cs_6_5' }
+    )
     'Source/Engine/PostProcess/PostProcessSubsystem.cpp' = @(
         @{ name = 'g_FS_VS';     profile = 'vs_6_5' },
         @{ name = 'g_AutoExposureCS'; profile = 'cs_6_5' },

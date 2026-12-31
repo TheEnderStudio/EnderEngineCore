@@ -66,6 +66,7 @@ enum class PostDebugView : UInt32 {
 	Ssao = 5,            ///< Raw ambient occlusion (1 = unoccluded).
 	Normals = 6,         ///< Depth-reconstructed world normals.
 	Ssr = 7,             ///< Raw SSR reflected radiance.
+	Ssgi = 8,            ///< Raw SSGI indirect radiance.
 };
 
 struct PostProcessConfig {

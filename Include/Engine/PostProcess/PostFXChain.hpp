@@ -17,6 +17,7 @@ class PostFXShared;
 class TemporalAASubsystem;
 class SsaoSubsystem;
 class SsrSubsystem;
+class SsgiSubsystem;
 class DofSubsystem;
 class PostProcessSubsystem;
 class DepthNormalPass;
@@ -43,6 +44,7 @@ public:
 	void setTAA(TemporalAASubsystem* taa) { m_taa = taa; }
 	void setSsao(SsaoSubsystem* ssao) { m_ssao = ssao; }
 	void setSsr(SsrSubsystem* ssr) { m_ssr = ssr; }
+	void setSsgi(SsgiSubsystem* ssgi) { m_ssgi = ssgi; }
 	void setDof(DofSubsystem* dof) { m_dof = dof; }
 	void setPostProcess(PostProcessSubsystem* post) { m_post = post; }
 
@@ -67,6 +69,7 @@ private:
 	TemporalAASubsystem* m_taa = nullptr;
 	SsaoSubsystem* m_ssao = nullptr;
 	SsrSubsystem* m_ssr = nullptr;
+	SsgiSubsystem* m_ssgi = nullptr;
 	DofSubsystem* m_dof = nullptr;
 	PostProcessSubsystem* m_post = nullptr;
 	UInt32 m_frameIndex = 0;

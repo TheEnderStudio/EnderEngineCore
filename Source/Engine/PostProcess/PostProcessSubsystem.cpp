@@ -111,7 +111,9 @@ Texture2D<float> g_Ssao : register(t4);
 Texture2D<float4> g_SsaoNormal : register(t5);
 // Screen-space reflection: rgb = radiance, a = confidence. g_SsrParams.x is the strength (0 = off).
 Texture2D<float4> g_Ssr : register(t6);
-cbuffer PP : register(b0) { uint g_Mode; float g_Exp; float g_Gamma; float g_Vig; float g_Sat; float g_Contrast; float g_BloomI; float g_BloomT; float g_BloomR; float4 g_FogParams; float4 g_SsrParams; };
+// Screen-space diffuse GI: rgb = indirect radiance, g_SsgiParams.x = strength (0 = off).
+Texture2D<float4> g_Ssgi : register(t7);
+cbuffer PP : register(b0) { uint g_Mode; float g_Exp; float g_Gamma; float g_Vig; float g_Sat; float g_Contrast; float g_BloomI; float g_BloomT; float g_BloomR; float4 g_FogParams; float4 g_SsrParams; float4 g_SsgiParams; };
 float3 Reinhard(float3 c) { return c/(1.0+c); }
 float3 Uncharted2(float3 c) { float3 a=c*(c*0.15+0.025)+0.004; float3 b=c*(c*0.15+0.5)+1.0; return a/b; }
 float3 ACES(float3 c) { float3 a=c*(c*2.51+0.03); float3 b=c*(c*2.43+0.59)+0.14; return saturate(a/b); }
@@ -132,8 +134,13 @@ float4 main(PSIn i) : SV_TARGET {
     // the AO multiply so reflections are not darkened by the ambient occlusion.
     const float4 ssrValue = g_Ssr.SampleLevel(g_HDR_sampler, i.UV, 0);
     if (g_SsrParams.x > 0.0) scene += ssrValue.rgb * ssrValue.a * g_SsrParams.x;
+    // SSGI: screen-space diffuse indirect light, added after AO/SSR (so it is not darkened by AO).
+    const float4 ssgiValue = g_Ssgi.SampleLevel(g_HDR_sampler, i.UV, 0);
+    if (g_SsgiParams.x > 0.0) scene += ssgiValue.rgb * g_SsgiParams.x;
     // Fog Debug View 'SSR' (mode 7): the raw reflected radiance (before confidence/strength).
-    if (g_FogParams.y > 6.5) return float4(ssrValue.rgb, 1.0);
+    if (g_FogParams.y > 6.5 && g_FogParams.y < 7.5) return float4(ssrValue.rgb, 1.0);
+    // Debug view 'SSGI' (mode 8): the raw indirect radiance.
+    if (g_FogParams.y > 7.5) return float4(ssgiValue.rgb, 1.0);
     // Fog Debug View 'SSAO' (mode 5): the raw occlusion value, 1 = unoccluded.
     if (g_FogParams.y > 4.5 && g_FogParams.y < 5.5) return float4(ssaoValue, ssaoValue, ssaoValue, 1.0);
     // Fog Debug View 'Normals' (mode 6): the depth-reconstructed world normal, -1..1 -> 0..1.
@@ -210,6 +217,9 @@ struct PostProcessSubsystem::Impl {
 	/// SSR radiance + confidence, applied additively in the tone map.
 	D::ITextureView* ssrSRV = nullptr;
 	F32 ssrStrength = 0.0f;
+	/// SSGI indirect radiance + strength; added to the scene in the tone map.
+	D::ITextureView* ssgiSRV = nullptr;
+	F32 ssgiStrength = 0.0f;
 	/// 1x1 white texture bound to the auto exposure variable until the pass itself is wired, so
 	/// the tone map's multiplier is exactly 1 and Diligent has a resource to bind.
 	// Auto exposure: two 1x1 R32F textures, ping-ponged. One holds the previous frame's adapted
@@ -271,6 +281,7 @@ struct PostProcessSubsystem::Impl {
 	{D::SHADER_TYPE_PIXEL,"g_AutoExposure",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 	{D::SHADER_TYPE_PIXEL,"g_Ssao",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 	{D::SHADER_TYPE_PIXEL,"g_Ssr",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+	{D::SHADER_TYPE_PIXEL,"g_Ssgi",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 	{D::SHADER_TYPE_PIXEL,"g_SsaoNormal",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 		};
 			D::SamplerDesc smp; smp.MinFilter=D::FILTER_TYPE_LINEAR; smp.MagFilter=D::FILTER_TYPE_LINEAR;
@@ -279,7 +290,7 @@ struct PostProcessSubsystem::Impl {
 		auto ci = basePSO("ToneMapPSO",vs,ps,EE_ARRAY_SIZE(vv),vv,im,EE_ARRAY_SIZE(im));
 			dev->CreateGraphicsPipelineState(ci, &psoTM);
 			if (!psoTM) { EError("Failed to create ToneMap PSO"); return; }
-			D::BufferDesc bd; bd.Name="ppCB"; bd.Size=80; bd.BindFlags=D::BIND_UNIFORM_BUFFER; bd.Usage=D::USAGE_DYNAMIC; bd.CPUAccessFlags=D::CPU_ACCESS_WRITE;
+			D::BufferDesc bd; bd.Name="ppCB"; bd.Size=96; bd.BindFlags=D::BIND_UNIFORM_BUFFER; bd.Usage=D::USAGE_DYNAMIC; bd.CPUAccessFlags=D::CPU_ACCESS_WRITE;
 			cbTM.Release();
 		dev->CreateBuffer(bd,nullptr,&cbTM);
 			auto* sv = psoTM->GetStaticVariableByName(D::SHADER_TYPE_PIXEL,"PP");
@@ -555,6 +566,10 @@ void PostProcessSubsystem::execute() {
 		if (p.ssrSRV && p.ssrStrength > 0.0f) pv->Set(p.ssrSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 		else if (p.whiteSRV) pv->Set(p.whiteSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 	}
+	if (auto* pv = p.srbTM ? p.srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_Ssgi") : nullptr) {
+		if (p.ssgiSRV && p.ssgiStrength > 0.0f) pv->Set(p.ssgiSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+		else if (p.whiteSRV) pv->Set(p.whiteSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+	}
 	if (!autoExpoOn) {
 		// Fallback only: the pass already bound this frame's 1x1 exposure above. Binding the
 		// white texture unconditionally here overwrote it every frame, which is why the bias
@@ -575,7 +590,7 @@ void PostProcessSubsystem::execute() {
 		p.ctx->SetRenderTargets(1, &rtvP, nullptr, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 		p.ctx->SetPipelineState(p.psoTM);
 		{ void*m=nullptr; p.ctx->MapBuffer(p.cbTM, D::MAP_WRITE, D::MAP_FLAG_DISCARD, m);
-		  if(m){float b[20]={0,1.0f,2.2f,0,1.0f,1.0f,0,0,0,0,0,0,0,0,0,0,0,0,0,0}; memcpy(m,b,80); p.ctx->UnmapBuffer(p.cbTM, D::MAP_WRITE);} }
+		  if(m){float b[24]={0,1.0f,2.2f,0,1.0f,1.0f,0,0,0,0,0,0,0,0,0,0,0,0,0,0}; memcpy(m,b,80); p.ctx->UnmapBuffer(p.cbTM, D::MAP_WRITE);} }
 	p.ctx->CommitShaderResources(p.srbTM, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 	D::DrawAttribs da; da.NumVertices=3; da.Flags=D::DRAW_FLAG_VERIFY_ALL; p.ctx->Draw(da);
 		return;
@@ -612,7 +627,7 @@ void PostProcessSubsystem::execute() {
 
 	p.exeBloom();
 	{ void*m=nullptr; p.ctx->MapBuffer(p.cbTM,D::MAP_WRITE,D::MAP_FLAG_DISCARD,m);
-		if(m){float b[20]={(float)(UInt32)p.cfg.toneMap.mode,p.cfg.toneMap.exposure,p.cfg.toneMap.gamma,p.cfg.toneMap.vignette,p.cfg.toneMap.saturation,p.cfg.toneMap.contrast,p.cfg.bloom.intensity,p.cfg.bloom.threshold,p.cfg.bloom.radius,0,0,0,(p.fogEnabled?1.0f:0.0f),(float)p.fogDebugMode,(autoExpoOn?1.0f:0.0f),p.ssaoStrength,p.ssrStrength,0,0,0}; memcpy(m,b,80); p.ctx->UnmapBuffer(p.cbTM,D::MAP_WRITE);} }
+		if(m){float b[24]={(float)(UInt32)p.cfg.toneMap.mode,p.cfg.toneMap.exposure,p.cfg.toneMap.gamma,p.cfg.toneMap.vignette,p.cfg.toneMap.saturation,p.cfg.toneMap.contrast,p.cfg.bloom.intensity,p.cfg.bloom.threshold,p.cfg.bloom.radius,0,0,0,(p.fogEnabled?1.0f:0.0f),(float)p.fogDebugMode,(autoExpoOn?1.0f:0.0f),p.ssaoStrength,p.ssrStrength,0,0,0,p.ssgiStrength,0,0,0}; memcpy(m,b,96); p.ctx->UnmapBuffer(p.cbTM,D::MAP_WRITE);} }
 	p.ctx->SetRenderTargets(1,&rtvP,nullptr,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 	p.ctx->SetPipelineState(p.psoTM); p.ctx->CommitShaderResources(p.srbTM,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 	D::DrawAttribs da; da.NumVertices=3; da.Flags=D::DRAW_FLAG_VERIFY_ALL; p.ctx->Draw(da);
@@ -638,6 +653,12 @@ void PostProcessSubsystem::setSsrInput(void* ssrSRV, F32 strength) {
 	auto& p = *m_impl;
 	p.ssrSRV = static_cast<D::ITextureView*>(ssrSRV);
 	p.ssrStrength = (ssrSRV && strength > 0.0f) ? std::clamp(strength, 0.0f, 1.0f) : 0.0f;
+}
+
+void PostProcessSubsystem::setSsgiInput(void* ssgiSRV, F32 strength) {
+	auto& p = *m_impl;
+	p.ssgiSRV = static_cast<D::ITextureView*>(ssgiSRV);
+	p.ssgiStrength = (ssgiSRV && strength > 0.0f) ? std::min(strength, 3.0f) : 0.0f;
 }
 
 void PostProcessSubsystem::setSceneSourceSRV(void* srv) {

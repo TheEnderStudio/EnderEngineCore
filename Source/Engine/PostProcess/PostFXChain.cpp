@@ -3,6 +3,7 @@
 #include <PostProcess/PostProcessSubsystem.hpp>
 #include <PostProcess/SsaoSubsystem.hpp>
 #include <PostProcess/SsrSubsystem.hpp>
+#include <PostProcess/SsgiSubsystem.hpp>
 #include <PostProcess/DofSubsystem.hpp>
 #include <PostProcess/TemporalAASubsystem.hpp>
 #include <Rendering/RenderSubsystem.hpp>
@@ -21,6 +22,7 @@ void PostFXChain::resetHistory() {
 	if (m_taa) m_taa->resetHistory();
 	if (m_ssao) m_ssao->resetHistory();
 	if (m_ssr) m_ssr->resetHistory();
+	if (m_ssgi) m_ssgi->resetHistory();
 	if (m_dof) m_dof->resetHistory();
 }
 
@@ -139,6 +141,25 @@ void PostFXChain::render(const PostFXFrame& frame) {
 	}
 	else {
 		m_post->setSsrInput(nullptr, 0.0f);
+	}
+
+	// ---- SSGI: diffuse bounce light from the resolved scene, added in the tone map ----------
+	if (m_ssgi && m_ssgi->enabled() && depth && normalSRV && resolvedColor) {
+		SsgiInput gi{};
+		gi.colorSRV = resolvedColor;
+		gi.depthSRV = depth;
+		gi.normalSRV = normalSRV;
+		gi.viewProj = frame.proj * frame.view;
+		gi.viewProjInv = glm::inverse(frame.proj * frame.view);
+		gi.cameraPos = frame.cameraPos;
+		gi.width = frame.width;
+		gi.height = frame.height;
+		gi.frameIndex = frameIndex;
+		void* ind = m_ssgi->render(gi);
+		m_post->setSsgiInput(ind, m_ssgi->strength());
+	}
+	else {
+		m_post->setSsgiInput(nullptr, 0.0f);
 	}
 }
 EE_NAMESPACE_POSTPROCESS_END
