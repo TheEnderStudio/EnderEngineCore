@@ -134,12 +134,22 @@ struct RenderFrame {
 	/// Classic geometry list, also used for the shadow pass.
 	Vector<SceneDraw> sceneDraws;
 	/// Billboard batches drawn at the end of the raster scene pass.
+	/// @deprecated Legacy billboard path, originally the fog-quad stand-in. Superseded by
+	///             Rendering::VolumetricSubsystem; scheduled for removal.
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // the deprecated member type is still part of the legacy frame layout
+#endif
+	EE_DEPRECATED("Legacy billboard path (old fog-quad stand-in); use VolumetricSubsystem instead. Scheduled for removal.")
 	Vector<RenderSubsystem::BillboardDesc> billboards;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 	/**
 	 * @brief Optional extra raster work, run inside the scene pass.
 	 *
-	 * Invoked after the scene geometry and before the billboards, while the
+	 * Invoked after the scene geometry and before any (deprecated) billboards, while the
 	 * HDR target and depth buffer are still bound - the only point at which
 	 * application-specific geometry can be issued without breaking the pass
 	 * bracketing. Leave null when there is nothing extra to draw.

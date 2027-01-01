@@ -60,6 +60,7 @@ public:
 	/// @brief Frame time used by the exposure adaptation.
 	void setDeltaTime(F32 dt);
 	/// @brief Drops the adaptation history (a cut, a teleport, a mode change).
+	/// The next auto-exposure frame snaps to its freshly measured target exposure.
 	void resetAutoExposure();
 
 	void setFogInput(void* scatteringSRV, bool enabled, UInt32 debugMode = 0);

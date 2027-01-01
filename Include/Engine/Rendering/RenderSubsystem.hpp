@@ -511,17 +511,23 @@ public:
 	SwapChainPtr getSwapChain() const;
 
 	// -------------------------------------------------------------------
-	// Billboard / particle rendering
+	// Billboard / particle rendering (deprecated legacy path)
 	// -------------------------------------------------------------------
 
 	/// @brief Descriptor for a billboard (camera-facing quad).
-	struct BillboardDesc {
+	/// @deprecated Legacy billboard path, originally the fog-quad stand-in. Fog is now the
+	///             volumetric medium (Rendering::VolumetricSubsystem); this path is scheduled
+	///             for removal and must not be used by new code.
+	struct EE_DEPRECATED("Legacy billboard path (old fog-quad stand-in); use VolumetricSubsystem instead. Scheduled for removal.")
+	BillboardDesc {
 		Vec3 position;
 		Vec2 size;
 		Vec4 color;
 	};
 
 	/// @brief Draw camera-facing billboard quads with alpha blending.
+	/// @deprecated Legacy billboard path, originally the fog-quad stand-in; scheduled for removal.
+	EE_DEPRECATED("Legacy billboard path (old fog-quad stand-in); use VolumetricSubsystem instead. Scheduled for removal.")
 	void drawBillboards(const Vector<BillboardDesc>& billboards);
 
 	// -------------------------------------------------------------------

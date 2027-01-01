@@ -54,11 +54,11 @@ struct DofEffect::Impl {
 	bool ready = false;
 
 	F32 focusDistance = 8.0f;
-	F32 fStop = 2.8f;
+	F32 fStop = 6.0f;
 	F32 focalLengthMm = 50.0f;
 	F32 maxCoc = 0.01f;
 
-	bool autoFocus = false;
+	bool autoFocus = true;
 	F32 autoFocusDist = 0.0f; // 0 = no measurement yet
 	D::RefCntAutoPtr<D::IShader> focusShader;
 	D::RefCntAutoPtr<D::IPipelineState> focusPso;

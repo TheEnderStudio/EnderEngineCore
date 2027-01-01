@@ -98,7 +98,7 @@ D::float4x4 toFxMatrix(const Mat4& m) {
 struct TemporalAAEffect::Impl {
 	Rendering::RenderSubsystem* renderer = nullptr;
 	bool enabled = false;
-	F32  stability = 0.9f;
+	F32  stability = 0.7f;
 	bool ready = false;
 
 	// DiligentFX objects (the resolve implementation lives in DiligentFX.lib).

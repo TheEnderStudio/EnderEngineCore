@@ -248,7 +248,7 @@ struct SsgiEffect::Impl {
 	PostFXShared* shared = nullptr;
 	bool enabled = false;
 	F32  strength = 0.35f;
-	F32  radius = 4.0f;
+	F32  radius = 0.5f;
 	F32  stability = 0.9f;        // history weight of the temporal accumulation
 	bool ready = false;
 

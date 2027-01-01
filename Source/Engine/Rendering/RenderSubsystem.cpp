@@ -1489,7 +1489,7 @@ struct RenderSubsystem::RenderBackend {
 	bool envFlipV = true;       ///< Mirror every face vertically (the measured default).
 	bool envMirrorY = false;    ///< Mirror the sky about the world's up axis.
 	/// Cascaded shadow quality and bias (FrameConstants::shadowParams).
-	Vec4 shadowParams = Vec4(1.0f, 0.15f, 0.002f, 2.0f);
+	Vec4 shadowParams = Vec4(1.0f, 0.15f, 0.0f, 2.0f);
 	/// PCSS soft shadows (FrameConstants::pcssParams): x = enabled, y = light angular diameter
 	/// in degrees, z = blocker search radius in texels, w = minimum penumbra radius in texels.
 	Vec4 pcssParams = Vec4(1.0f, 1.5f, 24.0f, 1.0f);
@@ -2685,7 +2685,11 @@ static Vec4 objectMetallicRough(const MaterialDesc& d, bool useOrmAsAo, F32 aoOv
 		}
 	}
 
-	void drawBillboards(const Vector<RenderSubsystem::BillboardDesc>& bbs) {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // implementation of the deprecated legacy billboard path
+#endif
+void drawBillboards(const Vector<RenderSubsystem::BillboardDesc>& bbs) {
 		if (bbs.empty() || !bboardVB || !bboardIB) return;
 		auto* pd = psos.get(bboardPSO.index, bboardPSO.generation); if (!pd) return;
 		auto& camPos = cam.desc.pos;
@@ -2728,8 +2732,11 @@ static Vec4 objectMetallicRough(const MaterialDesc& d, bool useOrmAsAo, F32 aoOv
 		ctx->SetIndexBuffer(bboardIB, 0, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 		ctx->CommitShaderResources(pd->srb, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 		D::DrawIndexedAttribs da; da.IndexType = D::VT_UINT32; da.NumIndices = (UInt32)idxs.size(); da.Flags = D::DRAW_FLAG_VERIFY_ALL;
-		ctx->DrawIndexed(da); dc++;
-	}
+	ctx->DrawIndexed(da); dc++;
+}
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 	void end() { if (!overrideRTV) ctx->Flush(); if (!overrideRTV) sc->Present(1); fn++; }
 	/// Drops the optional roughness target again so single-target passes (billboards, 2D, mesh shader) draw with one bound target.
@@ -3599,7 +3606,14 @@ SubMesh RenderSubsystem::getSubMesh(MeshHandle mh, UInt32 subIdx) const {
 	return md->sub[subIdx];
 }
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // implementation of the deprecated legacy billboard path
+#endif
 void RenderSubsystem::drawBillboards(const Vector<BillboardDesc>& bbs) { if (m_backend->ok) m_backend->drawBillboards(bbs); }
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 void RenderSubsystem::renderShadowPass(ShadowSubsystem& sh, MeshHandle mh, const Mat4& wm) { if (m_backend->ok) m_backend->drawShadowPass(sh, mh, wm); }
 void RenderSubsystem::renderShadowPassIndirect(ShadowSubsystem& sh, MeshHandle mh, ComputeSRV ws, ComputeSRV is, ComputeBuf ir, UInt32 off) { if (m_backend->ok) m_backend->drawShadowIndirect(sh, mh, ws, is, ir, off); }
 

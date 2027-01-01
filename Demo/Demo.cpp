@@ -275,6 +275,7 @@ int WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int)
 	postProcess.setSwapChain(renderer.getSwapChain());
 	postProcess.initialize();
 	PostProcessConfig ppCfg; ppCfg.toneMap.mode = ToneMapMode::ACES; ppCfg.bloom.intensity = 0.3f;
+	ppCfg.autoExposure.enabled = true; // DebugUI default: auto exposure on
 	ppCfg.sampleCount = renderer.msaaSamples();
 	postProcess.setConfig(ppCfg);
 
@@ -329,8 +330,9 @@ float4 main(PSIn i) : SV_TARGET {
 	crtEffect->attachToRenderer(&renderer);
 	if (auto cr = crtEffect->initialize(); cr.isErr()) EError("CRT effect: initialisation failed");
 	PostProcess::PixelPostEffect* crt = crtEffect.get();
+	crt->setEnabled(false); // DebugUI default: CRT post effect off (enable from the Post-Process window)
 	postProcess.stack().add(std::move(crtEffect));
-	bool crtEnabled = true;
+	bool crtEnabled = false;
 	// Bloom as a post-process layer: bright pass + separable Gaussian blur + additive composite.
 	// Inserted before the CRT layer: layers only see the colour they are handed.
 	auto bloomEffect = std::make_unique<PostProcess::BloomEffect>();
@@ -457,7 +459,7 @@ float4 main(PSIn i) : SV_TARGET {
 	ssgiFx->setPostFX(&postFX);
 	ssgiFx->setEnabled(true);
 	ssgiFx->setStrength(0.35f);
-	ssgiFx->setRadius(4.0f);
+	ssgiFx->setRadius(0.5f); // DebugUI default: short-range GI
 	ssgiFx->initialize();
 	PostProcess::SsgiEffect* ssgiEffect = ssgiFx.get();
 	postProcess.stack().insert(2, std::move(ssgiFx));
@@ -465,11 +467,12 @@ float4 main(PSIn i) : SV_TARGET {
 	auto dofFx = std::make_unique<PostProcess::DofEffect>();
 	dofFx->attachToRenderer(&renderer);
 	dofFx->setPostFX(&postFX);
-	dofFx->setEnabled(false);
+	dofFx->setEnabled(true); // DebugUI default: depth of field on
 	dofFx->setFocusDistance(8.0f);
-	dofFx->setFStop(2.8f);
+	dofFx->setFStop(6.0f);
 	dofFx->setFocalLength(50.0f);
 	dofFx->setMaxCircleOfConfusion(0.01f);
+	dofFx->setAutoFocus(true); // DebugUI default: focus on the screen centre
 	dofFx->initialize();
 	PostProcess::DofEffect* dofEffect = dofFx.get();
 	postProcess.stack().insert(3, std::move(dofFx));
@@ -478,7 +481,7 @@ float4 main(PSIn i) : SV_TARGET {
 	// prepare()/postFX()/motionVectorSRV() (shared context + motion vectors for SSAO/SSR/SSGI).
 	auto taaFx = std::make_unique<PostProcess::TemporalAAEffect>();
 	taaFx->attachToRenderer(&renderer);
-	taaFx->setStability(0.9f);
+	taaFx->setStability(0.7f);
 	taaFx->setEnabled(kEnableTAA);
 	taaFx->initialize();
 	taaFx->setPostFX(&postFX);
@@ -743,7 +746,7 @@ float4 main(PSIn i) : SV_TARGET {
 	// Skybox state shared between the renderer and the ray tracer (reflections).
 	static int s_skyMode = 0;
 	bool hiZEnabled = true;
-	float cullSphereRadius = 0.8f;   // bounding-sphere radius used by both the frustum and Hi-Z tests
+	float cullSphereRadius = 1.2f;   // bounding-sphere radius used by both the frustum and Hi-Z tests
 	float hiZMarginPx = 1.0f;        // Hi-Z test margin in screen pixels
 	static Vec4 s_skyCorners[8] = {
 		Vec4(0.3f, 0.5f, 0.9f, 1), Vec4(0.4f, 0.55f, 0.95f, 1),
@@ -768,6 +771,31 @@ float4 main(PSIn i) : SV_TARGET {
 			EInfo("Skybox: cubemap loaded from skybox/");
 		}
 	}
+
+	// Physical sky state shared by the Sky DebugUI window and the per-frame sun sync below.
+	// applyPhysicalSky() hands the current sun direction and scattering parameters to the renderer,
+	// which updates the visible sun disc, derives the ambient sky corners from the same model and
+	// marks the reflection environment cube for rebuild.
+	float skyPhysTurbidity = 2.0f, skyPhysIntensity = 100.0f, skyPhysRayleigh = 1.0f, skyPhysMieG = 0.76f;
+	const auto physicalSkyModeIndex = [&]() { return skyCubeTexHandle.isValid() ? 4 : 3; };
+	const auto skySunDir = [&]() {
+		// sunDir (LightDesc::dir) is the direction the light travels towards the scene; the physical
+		// sky wants the direction TO the sun, i.e. the negated vector.
+		return glm::normalize(Vec3(-cos(glm::radians(sunYaw)) * cos(glm::radians(sunPitch)),
+			sin(glm::radians(sunPitch)), -sin(glm::radians(sunYaw)) * cos(glm::radians(sunPitch))));
+	};
+	Vec3 appliedPhysicalSunDir = Vec3(0.0f); // last sun direction handed to renderer.setSkybox()
+	const auto applyPhysicalSky = [&]() {
+		RenderSubsystem::SkyboxDesc psd;
+		psd.physicalSky = true;
+		psd.sunDir = skySunDir();
+		psd.skyIntensity = skyPhysIntensity;
+		psd.turbidity = skyPhysTurbidity;
+		psd.rayleighScale = skyPhysRayleigh;
+		psd.mieAnisotropy = skyPhysMieG;
+		renderer.setSkybox(psd);
+		appliedPhysicalSunDir = psd.sunDir;
+	};
 
 	PSOHandle pso;
 	{ PipelineStateDesc pd; pd.name = "DemoPSO"; auto r = renderer.createPipelineState(pd); if (r.isOk()) pso = r.value(); }
@@ -996,25 +1024,8 @@ HALT
 		{
 			debugUI.beginWindow("Sky");
 			static const char* skyNames[] = { "Day", "Sunset", "Night", "Texture", "Physical" };
-			const int kPhysicalMode = skyCubeTexHandle.isValid() ? 4 : 3;
+			const int kPhysicalMode = physicalSkyModeIndex();
 			const int totalModes = kPhysicalMode + 1;
-			static float skyPhysTurbidity = 2.0f, skyPhysIntensity = 100.0f, skyPhysRayleigh = 1.0f, skyPhysMieG = 0.76f;
-			auto skySunDir = [&]() {
-				// sunDir (LightDesc::dir) points TOWARDS the light; the physical sky wants the direction
-				// TO the sun, i.e. the negated vector.
-				return glm::normalize(Vec3(-cos(glm::radians(sunYaw)) * cos(glm::radians(sunPitch)),
-					sin(glm::radians(sunPitch)), -sin(glm::radians(sunYaw)) * cos(glm::radians(sunPitch))));
-				};
-			auto applyPhysicalSky = [&]() {
-				RenderSubsystem::SkyboxDesc psd;
-				psd.physicalSky = true;
-				psd.sunDir = skySunDir();
-				psd.skyIntensity = skyPhysIntensity;
-				psd.turbidity = skyPhysTurbidity;
-				psd.rayleighScale = skyPhysRayleigh;
-				psd.mieAnisotropy = skyPhysMieG;
-				renderer.setSkybox(psd);
-				};
 			if (debugUI.button(fmt::format("Sky: {}", skyNames[s_skyMode]).c_str())) {
 				s_skyMode = (s_skyMode + 1) % totalModes;
 				if (s_skyMode == kPhysicalMode) {
@@ -1100,7 +1111,7 @@ HALT
 				ppCfg.toneMap.vignette = 0; ppCfg.toneMap.saturation = 1.0f;
 				ppCfg.bloom.enabled = true; ppCfg.bloom.intensity = 0.5f;
 				ppCfg.bloom.radius = 2.0f;
-				crtEnabled = true; crt->setEnabled(true);
+				crtEnabled = false; crt->setEnabled(false);
 				changed = true;
 			}
 			if (changed) {
@@ -1369,7 +1380,7 @@ HALT
 				changed |= debugUI.sliderFloat("Shadow Bias", &biasBase, 0.0f, 0.02f);
 				changed |= debugUI.sliderFloat("Shadow Bias Slope", &biasSlope, 0.0f, 8.0f);
 				if (debugUI.button("Reset shadow params")) {
-					pcfRadius = 1.0f; cascadeBlend = 0.15f; biasBase = 0.002f; biasSlope = 2.0f;
+					pcfRadius = 1.0f; cascadeBlend = 0.15f; biasBase = 0.0f; biasSlope = 2.0f;
 					changed = true;
 				}
 				if (changed) renderer.setShadowParams(pcfRadius, cascadeBlend, biasBase, biasSlope);
@@ -1664,6 +1675,9 @@ HALT
 		F32 dt = (F32)std::chrono::duration<F64>(now - prev).count();
 		prev = now;
 		if (dt > 0.1f) dt = 0.1f;
+		// Frame time for the exposure adaptation (the pass runs on the GPU, so it is data). Auto
+		// exposure is on by default, so this has to be refreshed every frame, not only on resize.
+		postProcess.setDeltaTime(dt);
 
 		window.pollEvents();
 
@@ -1754,8 +1768,6 @@ HALT
 		if (fbW != ww || fbH != wh) {
 			ww = fbW; wh = fbH;
 			renderer.resize(ww, wh);
-			// Frame time for the exposure adaptation (the pass runs on the GPU, so it is data).
-			postProcess.setDeltaTime(dt);
 			postProcess.resize(ww, wh);
 			debugUI.resize(ww, wh);
 			ui.setScreenSize(ww, wh);
@@ -1872,6 +1884,13 @@ HALT
 				sin(glm::radians(sunYaw)) * cos(glm::radians(sunPitch)));
 			LightDesc ld; ld.dir = glm::normalize(sunDir); ld.color = Vec3(sunColorR, sunColorG, sunColorB); ld.intensity = sunIntensity;
 			renderer.updateLight(sunHandle, ld);
+
+			// Keep the physical sky's sun in sync with the scene sun in real time. The skybox desc
+			// carries its own sun direction (visible sun disc + derived ambient corners + IBL
+			// environment cube), so re-apply it whenever the sun moved while Physical sky is active.
+			if (s_skyMode == physicalSkyModeIndex() && skySunDir() != appliedPhysicalSunDir) {
+				applyPhysicalSky();
+			}
 		}
 
 		// Test light: orbit it (default) or use the position the DebugUI set, then push the state
@@ -1946,9 +1965,6 @@ HALT
 			static bool rpMissingWarned = false;
 			if (!rpMissingWarned) { EError("RenderPipeline is unavailable: nothing will be drawn"); rpMissingWarned = true; }
 		}
-
-		// Toggled with '1'.
-		static bool fogEnabled = true;
 
 		// Update audio listener
 		{
@@ -2161,27 +2177,8 @@ HALT
 				}
 			}
 
-			// Fog cloud around the camera.
-			{
-				if (st.wasKeyPressedThisFrame(KeyCode::Num1)) { fogEnabled = !fogEnabled; EInfo("Fog: {}", fogEnabled ? "ON" : "OFF"); }
-				// The 240 billboard quads were the old stand-in for fog; the volumetric medium replaces
-				// them when it is on, so the two never stack up.
-				if (fogEnabled && !hybridRT && !volumetric.config().enabled) {
-					static constexpr int N = 240;
-					static Vector<RenderSubsystem::BillboardDesc> fogs(N);
-					F32 t = (F32)(gameTick * 0.015);
-					for (int i = 0; i < N; i++) {
-						F32 phi = acosf(1.0f - 2.0f * ((F32)i + 0.5f) / N);
-						F32 theta = glm::two_pi<F32>() * (F32)i * 1.61803398875f;
-						F32 r = 3.0f + sinf(t * 0.7f + i * 0.5f) * 0.4f + sinf(i * 2.3f) * 0.6f;
-						fogs[i].position = fly.pos + Vec3(sinf(phi) * cosf(theta) * r,
-							cosf(phi) * r + sinf(t + i * 0.3f) * 0.2f, sinf(phi) * sinf(theta) * r);
-						fogs[i].size = Vec2(2.5f + sinf(i * 1.7f + t) * 0.5f);
-						fogs[i].color = Vec4(1, 1, 1, 0.3f + sinf(i * 2.6f + t) * 0.4f);
-					}
-					frame.billboards = fogs;
-				}
-			}
+			// The old billboard-quad fog cloud is retired (the billboard API is deprecated and the
+			// volumetric medium replaces it), so the Demo no longer submits frame.billboards at all.
 
 			// The M1 diagnostic grid lives inside the scene pass.
 			if (msTestGrid && meshShader.isReady()) {

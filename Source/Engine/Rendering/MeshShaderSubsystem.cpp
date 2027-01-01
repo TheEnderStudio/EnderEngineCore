@@ -782,7 +782,7 @@ struct SceneConstants { // 264 B payload (buffer 320 B; layout matches the HLSL 
 	Vec4   skyCorners[8] = {};            // 624: skybox corner colours (bit0=x+, bit1=y+, bit2=z+)
 	                                      //      -> the ambient term is derived from them, see SkyIrradiance
 	Vec4   envParams = Vec4(0, 1, 0, 1);  // 752: x = sky IBL on, y = mip scale, z = debug, w = intensity
-	Vec4   shadowParams = Vec4(1, 0.15f, 0.002f, 2); // 768: x = PCF radius, y = cascade blend,
+	Vec4   shadowParams = Vec4(1, 0.15f, 0.0f, 2); // 768: x = PCF radius, y = cascade blend,
 	                                      //      z/w = shadow depth bias base / slope scale
 	Vec4   contactParams = Vec4(1.5f, 24.0f, 0.5f, 50); // 784: x = normal offset, y = contact
 	                                      //      ray length, z = strength, w = fade distance

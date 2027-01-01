@@ -60,7 +60,7 @@ public:
 	void setEnabled(bool enable);
 	bool enabled() const override;
 
-	/// @brief Temporal blend factor, higher = more history (0.9 is a good default).
+	/// @brief Temporal blend factor, higher = more history (0.7 is a good default).
 	void setStability(F32 stability);
 	EE_NODISCARD F32 stability() const;
 

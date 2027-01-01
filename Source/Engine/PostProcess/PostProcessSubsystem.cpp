@@ -49,6 +49,7 @@ cbuffer AE : register(b0)
     float  g_MinExposure;
     float  g_MaxExposure;
     float  g_Bias;       // user exposure compensation, in stops
+    float  g_HasHistory; // 1 = adapt from the previous frame, 0 = snap to the target (enable / reset)
 };
 
 groupshared float g_Lum[1024];
@@ -95,7 +96,10 @@ void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
         const float avgLum = exp(avgLog);
         // "Target exposure" so that the average lands on the key value.
         const float target = clamp(g_Key / max(avgLum, 1e-4), g_MinExposure, g_MaxExposure) * exp2(g_Bias);
-        const float prev = g_PrevExposure.Load(int3(0, 0, 0)).x;
+        // First frame after enabling/resetting the pass: the ping-pong target holds no valid
+        // previous exposure, so snap to the target instead of adapting from uninitialised memory.
+        float prev = target;
+        if (g_HasHistory > 0.5) prev = g_PrevExposure.Load(int3(0, 0, 0)).x;
         // Exponential adaptation: darkening and brightening eye adaptation have different rates,
         // which is what makes stepping into a dark room feel gradual rather than instant.
         const float speed = (target > prev) ? g_SpeedUp : g_SpeedDown;
@@ -332,7 +336,7 @@ void PostProcessSubsystem::execute() {
 		fd.jitterNDC = p.effectJitterNDC;
 		fd.width = p.w; fd.height = p.h; fd.frameIndex = frameIndex;
 		fd.focalLengthMm = p.dof ? p.dof->focalLength() : 50.0f;
-		fd.fStop = p.dof ? p.dof->fStop() : 2.8f;
+		fd.fStop = p.dof ? p.dof->fStop() : 6.0f;
 		fd.focusDistance = p.dof ? p.dof->effectiveFocusDistance() : 8.0f;
 		fx->beginFrame(fd);
 	}
@@ -418,20 +422,21 @@ void PostProcessSubsystem::toneMapPass(const PostEffectFrame& frame, void* input
 		if (p.expoSrb && p.expoSRV[1] && p.expoUAV[1]) {
 			const UInt32 prev = p.expoFlip;
 			const UInt32 curr = p.expoFlip ^ 1u;
-			struct AECB {
-				float dimX, dimY, dt, key;
-				float speedUp, speedDown, minExp, maxExp;
-				float bias, pad0, pad1, pad2;
-			} cb;
+		struct AECB {
+			float dimX, dimY, dt, key;
+			float speedUp, speedDown, minExp, maxExp;
+			float bias, hasHistory, pad1, pad2;
+		} cb;
 			cb.dimX = (float)p.w; cb.dimY = (float)p.h;
 			cb.dt = p.cfg.autoExposure.deltaTime;
 			cb.key = p.cfg.autoExposure.key;
 			cb.speedUp = p.cfg.autoExposure.speedUp;
 			cb.speedDown = p.cfg.autoExposure.speedDown;
 			cb.minExp = p.cfg.autoExposure.minExposure;
-			cb.maxExp = p.cfg.autoExposure.maxExposure;
-			cb.bias = p.cfg.autoExposure.bias;
-			cb.pad0 = cb.pad1 = cb.pad2 = 0.0f;
+		cb.maxExp = p.cfg.autoExposure.maxExposure;
+		cb.bias = p.cfg.autoExposure.bias;
+		cb.hasHistory = p.expoHasHistory ? 1.0f : 0.0f;
+		cb.pad1 = cb.pad2 = 0.0f;
 			void* mapped = nullptr;
 			p.ctx->MapBuffer(p.expoCb, D::MAP_WRITE, D::MAP_FLAG_DISCARD, mapped);
 			if (mapped) { memcpy(mapped, &cb, sizeof(cb)); p.ctx->UnmapBuffer(p.expoCb, D::MAP_WRITE); }
@@ -467,9 +472,9 @@ void PostProcessSubsystem::toneMapPass(const PostEffectFrame& frame, void* input
 	// The stand-in has to be *single-sample*: g_Fog is declared as Texture2D, and with MSAA on
 	// the HDR texture's own SRV is multisampled, which Diligent rejects at bind time
 	// ("single-sample texture is expected"). The resolved HDR target is the right fallback.
-	// Auto exposure binding. The pass itself is not wired yet, so this is the 1x1 white
-	// fallback: the shader multiplies the exposure by it only when the flag is set (it is 0
-	// today), and Diligent still needs *some* resource bound to satisfy the variable.
+	// Auto exposure fallback: when the pass did not run this frame (disabled, MSAA, or no scene
+	// view yet), bind the 1x1 white texture so the shader's multiplier is exactly 1. Diligent
+	// still needs *some* resource bound to satisfy the variable.
 	if (!p.whiteSRV) {
 		D::TextureDesc wd;
 		wd.Name = "AutoExposureWhite";

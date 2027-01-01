@@ -47,7 +47,7 @@ public:
 		/// Lens parameters for the camera-dependent effects (depth of field): focal length in
 		/// millimetres, f-number, and the focus distance in world units.
 		F32    focalLengthMm = 50.0f;
-		F32    fStop = 2.8f;
+	F32    fStop = 6.0f;
 		F32    focusDistance = 8.0f;
 	};
 

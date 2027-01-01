@@ -269,9 +269,10 @@ struct VolumetricConfig {
 	/// Fraction of the render resolution the screen-space march runs at (0.25..1). Its result
 	/// is upsampled with a depth-guided filter, so 0.5 halves the march cost per axis.
 	F32   renderScale = 0.5f;
-	/// Depth slices of the froxel volume. The injection pass costs
-	/// width * height * froxelSlices / 64 threads, the integration one thread per pixel.
-	UInt32 froxelSlices = 64;
+	/// Depth slices of the froxel volume (32 is the default cost/quality sweet spot). The
+	/// injection pass costs width * height * froxelSlices / 64 threads, the integration one
+	/// thread per pixel.
+	UInt32 froxelSlices = 32;
 	/// Separable 3D blur radius (in froxels) applied to the volume after injection: 0 skips
 	/// it, 1-3 smooths the grid's quantisation so low slice counts stop banding.
 	UInt32 froxelBlurRadius = 1;
@@ -354,7 +355,7 @@ struct alignas(16) FrameConstants {
 	/// used to be), z = depth bias base, w = slope-bias scale (the bias then grows with
 	/// tan(angle between the normal and the light), which is where the depth error
 	/// grows too). Appended at the end like the fields above.
-	Vec4 shadowParams = Vec4(1.0f, 0.15f, 0.002f, 2.0f);
+	Vec4 shadowParams = Vec4(1.0f, 0.15f, 0.0f, 2.0f);
 	/// Contact shadows and normal offset: x = normal offset in shadow map texels (the
 	/// lookup is pushed that far off the surface along the normal, which removes
 	/// self-shadowing at its source and, being in world units derived from the

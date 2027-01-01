@@ -355,7 +355,14 @@ RenderPipeline::RenderPipeline(Jobs::JobExecutor& executor, const RenderPipeline
 			if (extra.isErr()) return extra.error();
 		}
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // compatibility with the deprecated legacy billboard path
+#endif
 		if (!frame.billboards.empty()) renderer.drawBillboards(frame.billboards);
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 		renderer.endFrame();
 		renderer.setRenderTarget(nullptr);
