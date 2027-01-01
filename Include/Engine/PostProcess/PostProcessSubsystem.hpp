@@ -49,20 +49,8 @@ public:
 	void* getSceneSRV() const;
 	/// @brief Get the HDR render target view.
 	void* getHDRRTV() const;
-	/**
-	 * @brief Volumetric scattering to composite before tone mapping.
-	 *
-	 * @param scatteringSRV rgb = in-scattering, a = transmittance (see
-	 *                      Rendering::VolumetricSubsystem::getScatteringSRV).
-	 * @param enabled       False removes the composite (the flag is uploaded per frame).
-	 */
-	/**
-	 * @brief Overrides the texture the tone map reads as the scene.
-	 *
-	 * TAA resolves into its own buffer, so the post-process has to read that instead of the
-	 * HDR target the scene was rendered into. Passing nullptr restores the HDR target.
-	 */
-
+	/// @brief Get the current swap-chain back-buffer render target view (what uiLate draws into).
+	void* getBackBufferRTV() const;
 
 	/// @brief Which debug view replaces the lit image (PostDebugView).
 	void setDebugView(PostDebugView view);

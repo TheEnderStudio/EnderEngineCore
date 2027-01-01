@@ -1,0 +1,14 @@
+<rml>
+<head>
+	<title>HUD</title>
+	<link type="text/css" href="hud.rcss"/>
+</head>
+<body>
+	<!-- HUD surface: pre-post-process phase. Always visible; only the Exit button is interactive.
+	     (14.jpg lives on the menu surface, like the old Menu layer only.) -->
+	<div id="crosshair" class="crosshair--outline"></div>
+	<!-- Localized label: the raw text node is the translation key (RmlUi TranslateString hook).
+	     The label is a child element so the button can flex-centre it; click listeners stay on the button. -->
+	<button id="exit_button" class="ui-button"><span id="exit_label" class="ui-label">ui.hud.exit_button</span></button>
+</body>
+</rml>

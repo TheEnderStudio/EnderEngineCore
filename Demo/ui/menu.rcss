@@ -1,0 +1,151 @@
+/* Menu surface. Rendered after the post-process stack (sRGB swapchain), on top of the HUD.
+   Font: UISubsystem::initialize() loads msyh.ttc as the explicit family "EnderUI" (fallback face). */
+
+body
+{
+	display: block;
+	position: relative;
+	width: 100%;
+	height: 100%;
+	margin: 0px;
+	padding: 0px;
+	overflow: hidden;
+	font-family: "EnderUI";
+	font-size: 24px;
+	color: #ffffff;
+}
+
+/* Old menu layer background: full-screen rgba(0.1, 0.1, 0.2, 0.3) = #1a1a334d.
+   NOTE: RmlUi 6.3 rgba() alpha is 0..255 or %, not 0..1 (unlike CSS), so translucent colours are
+   written as #RRGGBBAA: alpha 0.3 -> 77, 0.7 -> 179, 0.84 -> 214, 0.9 -> 230, 0.85 -> 217, 0.92 -> 235. */
+#menu_backdrop
+{
+	position: absolute;
+	left: 0px;
+	top: 0px;
+	width: 100%;
+	height: 100%;
+	background-color: #1a1a334d;
+}
+
+/* Old UIPicture: bottom-left anchor, offset (10, -10), 192x108. */
+#menu_picture
+{
+	position: absolute;
+	left: 10px;
+	bottom: 10px;
+	width: 192px;
+	height: 108px;
+}
+
+/* Same crosshair as hud.rcss, on the menu surface (after-post-process => above the backdrop and
+   controls). pointer-events: none lets clicks reach the Confirm button / text input underneath. */
+#crosshair
+{
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	width: 8px;
+	height: 8px;
+	margin-left: -4px;
+	margin-top: -4px;
+	box-sizing: border-box;
+	border-width: 1px;
+	border-color: #ffffff;
+	border-radius: 4px;
+	background-color: transparent;
+	pointer-events: none;
+	display: none;
+}
+#crosshair.crosshair--outline
+{
+	display: block;
+}
+#crosshair.crosshair--filled
+{
+	display: block;
+	border-width: 0px;
+	background-color: #ffffff;
+}
+
+/* Old UIButton: centre anchor, offset (-10, -10), 150x100, rgba(0.8, 0.3, 0.3, 0.7), 24px white label.
+   The button is a flex container so the label is centred vertically whatever its line count, and it
+   brightens on hover/active (old hover multiplied the colour by 1.2). */
+.ui-button
+{
+	position: absolute;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	margin: 0px;
+	padding: 0px 19px;
+	border-width: 0px;
+	border-radius: 0px;
+	background-color: #cc4d4db3;
+	color: #ffffff;
+	font-family: "EnderUI";
+	font-size: 24px;
+	line-height: 28px;
+	text-align: center;
+	white-space: normal;
+}
+.ui-label
+{
+	display: block;
+	text-align: center;
+	word-break: break-word;
+}
+.ui-button:hover
+{
+	background-color: #f55c5cd6;
+}
+.ui-button:active
+{
+	background-color: #ff6666e6;
+}
+
+/* Centre = 50%/50%, then shift by half the size plus the old (-10, -10) offset. */
+#confirm_button
+{
+	left: 50%;
+	top: 50%;
+	margin-left: -85px;
+	margin-top: -60px;
+	width: 150px;
+	height: 100px;
+}
+
+/* Old UITextInput: centre anchor, 250x36, 20px white text. It sits below the Confirm button: the
+   button is 150x100 centred at -10,-10 (y 300..400) and the localized English label wraps to three
+   lines, so the input starts at y 360+48 = 408 (8px below the button) instead of the old 382 to
+   avoid the label's last line sitting on the input border.
+   Unfocused: 2px dark-grey border, #1f1f29d9 fill. Focused: white border, #262638eb fill. */
+#chat_input
+{
+	position: absolute;
+	display: block;
+	left: 50%;
+	top: 50%;
+	margin-left: -125px;
+	margin-top: 48px;
+	width: 250px;
+	height: 36px;
+	box-sizing: border-box;
+	padding: 0px 6px;
+	border-width: 2px;
+	border-color: #4d4d4d;
+	border-radius: 2px;
+	background-color: #1f1f29d9;
+	color: #ffffff;
+	caret-color: #ffffff;
+	font-family: "EnderUI";
+	font-size: 20px;
+	line-height: 32px;
+	text-align: left;
+}
+#chat_input:focus
+{
+	border-color: #ffffff;
+	background-color: #262638eb;
+}

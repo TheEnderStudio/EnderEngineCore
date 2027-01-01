@@ -1,4 +1,4 @@
-﻿set_project("EnderEngine")
+set_project("EnderEngine")
 set_xmakever("2.8.0")
 add_rules("mode.debug", "mode.release")
 add_rules("plugin.compile_commands.autoupdate")
@@ -274,6 +274,35 @@ target("EnderEngineCore")
 	end
 	add_includedirs("Backends/DiligentEngine/include/DiligentFX", { private = true })
 	add_includedirs("Backends/DiligentEngine/include/DiligentFX/PostProcess", { private = true })
+
+	-- UI backend runtime deps: EnderEngineCore links rmlui (and FreeType underneath it), so
+	-- every executable that loads the engine DLL needs these next to it. They live in the
+	-- same target directory as all executables, so copying once here covers Demo, TestCore
+	-- and the tools. Vendored binaries are in Backends/RmlUi/Bin and ThirdParty/FreeType.
+	after_build(function(target)
+		if is_plat("windows") then
+			-- A running test/demo keeps the DLLs mapped, so only deploy them when the output
+			-- directory does not have them yet (fresh checkout / clean build dir). This never
+			-- fails the build because of a mapped file and leaves existing copies untouched.
+			local function deploy(src, dst)
+				if os.isfile(src) and not os.isfile(dst) then
+					os.cp(src, dst)
+				end
+			end
+			local rmlUiBin = is_mode("debug") and "Backends/RmlUi/Bin/Debug" or "Backends/RmlUi/Bin/Release"
+			if os.isdir(rmlUiBin) then
+				deploy(rmlUiBin .. "/rmlui.dll", path.join(target:targetdir(), "rmlui.dll"))
+				if os.isfile(rmlUiBin .. "/rmlui_debugger.dll") then
+					deploy(rmlUiBin .. "/rmlui_debugger.dll", path.join(target:targetdir(), "rmlui_debugger.dll"))
+				end
+			end
+			local ftBin = "ThirdParty/FreeType/bin"
+			if os.isdir(ftBin) then
+				local ftName = is_mode("debug") and "freetyped.dll" or "freetype.dll"
+				deploy(ftBin .. "/" .. ftName, path.join(target:targetdir(), ftName))
+			end
+		end
+	end)
 target_end()
 
 -- ---------------------------------------------------------------------------
@@ -299,6 +328,10 @@ target("TestCore")
 		add_linkdirs("ThirdParty/gtest/lib")
 		add_links("gtest", "gtest_main")
 	end
+	-- TestRmlUi exercises RmlUi directly (headless, mock interfaces) without the engine UI
+	-- module, so the test executable links the UI backend library itself. Link directories
+	-- are added globally above for the active mode.
+	add_links("rmlui")
 
 target_end()
 
@@ -361,6 +394,15 @@ target("Demo")
 			local oidnBin = "ThirdParty/oidn/bin"
 			if os.isdir(oidnBin) then
 				os.cp(oidnBin .. "/*.dll", target:targetdir())
+			end
+			-- Demo RmlUi documents/stylesheets copied from Demo/ui -> <out>/ui.
+			-- (RmlUi/FreeType runtime DLLs are copied by the EnderEngineCore target.)
+			if os.isdir("Demo/ui") then
+				-- The destination directory must exist first: os.cp with a non-existent
+				-- directory target would treat it as a file and collapse every source into it.
+				local uiDir = path.join(target:targetdir(), "ui")
+				os.mkdir(uiDir)
+				os.cp("Demo/ui/*", uiDir)
 			end
 			if is_mode("debug") then
 				local nrdBin = "ThirdParty/nrd/Lib/Debug"

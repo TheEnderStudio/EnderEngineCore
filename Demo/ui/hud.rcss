@@ -1,0 +1,98 @@
+/* HUD surface. Rendered before the post-process stack (HDR target), so the post effects apply to it.
+   Font: UISubsystem::initialize() loads msyh.ttc as the explicit family "EnderUI" (fallback face). */
+
+body
+{
+	display: block;
+	position: relative;
+	width: 100%;
+	height: 100%;
+	margin: 0px;
+	padding: 0px;
+	overflow: hidden;
+	font-family: "EnderUI";
+	font-size: 24px;
+	color: #ffffff;
+}
+
+/* Crosshair: 8x8 box with a 1px border and border-radius 4px => outer radius 4px, 1px thick, white.
+   (RmlUi 6.3 border-radius takes lengths, not percentages.)
+   Hidden unless one of the state classes is set; DemoUI::setCrosshair() toggles the classes on the
+   HUD and menu surfaces from the physics raycast. pointer-events: none keeps it click-transparent.
+   The menu surface has the same #crosshair element so it stays on top while the menu is open. */
+#crosshair
+{
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	width: 8px;
+	height: 8px;
+	margin-left: -4px;
+	margin-top: -4px;
+	box-sizing: border-box;
+	border-width: 1px;
+	border-color: #ffffff;
+	border-radius: 4px;
+	background-color: transparent;
+	pointer-events: none;
+	display: none;
+}
+#crosshair.crosshair--outline
+{
+	display: block;
+}
+#crosshair.crosshair--filled
+{
+	display: block;
+	border-width: 0px;
+	background-color: #ffffff;
+}
+
+/* Old UIButton: top-right anchor, offset (-10, 10), 150x100, rgba(0.8, 0.3, 0.3, 0.7), 24px white label.
+   The button is a flex container so the label is centred vertically whatever its line count, and it
+   brightens on hover/active (old hover multiplied the colour by 1.2).
+   NOTE: RmlUi 6.3 rgba() alpha is 0..255 or %, not 0..1 (unlike CSS); the fills below are written as
+   #RRGGBBAA so the byte alpha is unambiguous: 0.7 -> 179, 0.84 -> 214, 0.9 -> 230. */
+.ui-button
+{
+	position: absolute;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	margin: 0px;
+	/* 19px horizontal padding => 112px content: "Press ESC to Exit" wraps as Press ESC / to Exit and
+	   "按下ESC退出" as 按下ESC / 退出 (no orphan character). */
+	padding: 0px 19px;
+	border-width: 0px;
+	border-radius: 0px;
+	background-color: #cc4d4db3;
+	color: #ffffff;
+	font-family: "EnderUI";
+	font-size: 24px;
+	line-height: 28px;
+	text-align: center;
+	white-space: normal;
+}
+.ui-label
+{
+	display: block;
+	text-align: center;
+	word-break: break-word;
+}
+.ui-button:hover
+{
+	background-color: #f55c5cd6;
+}
+.ui-button:active
+{
+	background-color: #ff6666e6;
+}
+
+#exit_button
+{
+	top: 10px;
+	right: 10px;
+	width: 150px;
+	height: 100px;
+}

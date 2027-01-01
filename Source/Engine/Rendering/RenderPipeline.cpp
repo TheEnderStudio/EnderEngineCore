@@ -651,9 +651,26 @@ RenderPipeline::RenderPipeline(Jobs::JobExecutor& executor, const RenderPipeline
 	// disabled by the frame mode; a skipped dependency is not a failure, so the
 	// tail always runs.
 	// ------------------------------------------------------------------
-	PipelineTaskId uiPost = addTask(RenderPass::UiPost, impl->timed([c](const PipelineFrameContext&) -> Result<void, CoreError> {
-		c->ui->beginFrame(false);
-		c->ui->endFrame();
+	PipelineTaskId uiPost = addTask(RenderPass::UiPost, impl->timed([c](const PipelineFrameContext& context) -> Result<void, CoreError> {
+		RenderFrame& frame = *static_cast<RenderFrame*>(context.payload);
+		// Advance the UI once per frame before either phase renders. Queued element callbacks
+		// (click handlers, change listeners) are dispatched here, so a handler that shows or
+		// hides a surface is reflected by the same frame's render calls below.
+		c->ui->update(static_cast<F32>(frame.deltaTime));
+		// Pre-post-process surfaces draw into the HDR target (RGBA16_FLOAT), so the layer
+		// stack and tone map apply to them. The 2D renderer binds its target explicitly.
+		void* hdrRTV = c->postProcess ? c->postProcess->getHDRRTV() : nullptr;
+		if (hdrRTV) {
+			Render2DTargetDesc target{};
+			target.rtv = hdrRTV;
+			target.width = frame.width;
+			target.height = frame.height;
+			target.colorFormat = static_cast<UInt32>(Render2DColorFormat::RGBA16_FLOAT);
+			// The HDR target carries the scene's MSAA sample count; the renderer keys its PSO
+			// cache on the real sample count of the bound RTV as well.
+			target.sampleCount = static_cast<UInt32>(c->postProcess->config().sampleCount);
+			c->ui->render(UI::UIPhase::BeforePostProcess, target);
+		}
 		return {};
 	}), PipelineTaskMode::MainThread, c->ui);
 	impl->link(uiPost, { scene, compose, volumetric });
@@ -673,9 +690,20 @@ RenderPipeline::RenderPipeline(Jobs::JobExecutor& executor, const RenderPipeline
 }), PipelineTaskMode::MainThread, c->postProcess);
 	impl->link(postExecute, uiPost);
 
-	PipelineTaskId uiLate = addTask(RenderPass::UiLate, impl->timed([c](const PipelineFrameContext&) -> Result<void, CoreError> {
-		c->ui->beginFrame(true);
-		c->ui->endFrame();
+	PipelineTaskId uiLate = addTask(RenderPass::UiLate, impl->timed([c](const PipelineFrameContext& context) -> Result<void, CoreError> {
+		RenderFrame& frame = *static_cast<RenderFrame*>(context.payload);
+		// Post-process surfaces draw onto the current swap-chain back buffer (RGBA8_UNORM_SRGB),
+		// after tone mapping and before the debug UI and present.
+		void* backBufferRTV = c->postProcess ? c->postProcess->getBackBufferRTV() : nullptr;
+		if (backBufferRTV) {
+			Render2DTargetDesc target{};
+			target.rtv = backBufferRTV;
+			target.width = frame.width;
+			target.height = frame.height;
+			target.colorFormat = static_cast<UInt32>(Render2DColorFormat::RGBA8_UNORM_SRGB);
+			target.sampleCount = 1;
+			c->ui->render(UI::UIPhase::AfterPostProcess, target);
+		}
 		return {};
 	}), PipelineTaskMode::MainThread, c->ui);
 	impl->link(uiLate, postExecute);

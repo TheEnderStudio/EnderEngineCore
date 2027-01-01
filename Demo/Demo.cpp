@@ -1,4 +1,4 @@
-﻿#include <Engine/Core/Core.hpp>
+#include <Engine/Core/Core.hpp>
 #include <Engine/Core/Log.hpp>
 #include <Engine/Core/Extension.hpp>
 #include <Engine/Core/Crash.h>
@@ -14,8 +14,6 @@
 #include <Engine/PostProcess/PixelPostEffect.hpp>
 #include <Engine/PostProcess/BloomEffect.hpp>
 #include <Engine/UI/UISubsystem.hpp>
-#include <Engine/Utilities/FontLoader.hpp>
-#include <Engine/Utilities/ImageLoader.hpp>
 #include <Engine/Utilities/StringPool.hpp>
 #include <Engine/Physics/PhysicsBodySubsystem.hpp>
 #include <Engine/Physics/PhysicsWorldSubsystem.hpp>
@@ -51,6 +49,7 @@
 #include <ranges>
 
 #include "LocalizationGenerated.hpp"
+#include "DemoUI.hpp"
 
 using namespace EnderEngine;
 using namespace EnderEngine::Platform;
@@ -286,23 +285,25 @@ int WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int)
 	render2d.initialize();
 	UInt32 fw, fh;
 	window.getFramebufferSize(fw, fh);
-	render2d.setScreenSize(fw, fh);
-	render2d.setAfterPostProcess(false);
 
 	// --- UI ---
 	UISubsystem ui;
+	// UI surfaces, positions and mouse coordinates are all in target (framebuffer) pixels.
+	ui.initialize(&render2d, fw, fh);
+	// Input routing: char/key/wheel/mouse-button callbacks forward to the UI facade (gated on cursor
+	// visibility, F2). The window user pointer carries the UI and InputSubsystem to the callbacks;
+	// mouse movement is polled once per frame in the main loop. See DemoUI.hpp.
+	DemoUiInput uiInput;
+	uiInput.ui = &ui;
+	uiInput.input = &input;
 	{
-		UInt32 ww, wh;
-		window.getWindowSize(ww, wh);
-		ui.initialize(&render2d, ww, wh);
+		GLFWwindow* gw = static_cast<GLFWwindow*>(window.glfwWindow());
+		glfwSetWindowUserPointer(gw, &uiInput);
+		glfwSetCharCallback(gw, DemoUiCharCallback);
+		glfwSetKeyCallback(gw, DemoUiKeyCallback);
+		glfwSetMouseButtonCallback(gw, DemoUiMouseButtonCallback);
+		glfwSetScrollCallback(gw, DemoUiScrollCallback);
 	}
-	// GLFW character input routing
-	glfwSetWindowUserPointer(static_cast<GLFWwindow*>(window.glfwWindow()), &ui);
-	glfwSetCharCallback(static_cast<GLFWwindow*>(window.glfwWindow()),
-		[](GLFWwindow* win, unsigned int cp) {
-			auto* u = static_cast<UISubsystem*>(glfwGetWindowUserPointer(win));
-			u->inputChar(static_cast<char>(cp));
-		});
 
 	// CRT layer: chromatic aberration + scanlines, implemented as an IPostEffect (PixelPostEffect).
 	// Pre-tone-map: reads the HDR colour from the previous layer and returns the filtered colour.
@@ -963,87 +964,17 @@ HALT
 	}
 	Vector<MeshHandle> wall;
 
-	// --- Font ---
-	FontData font = loadFont(ERes("msyh.ttc"), 24.0f, renderer.getDevice(), CharSet::ASCII | CharSet::CJK);
-
-	// --- Layers ---
-	UILayer hud;
-	hud.name = "HUD";
-	hud.bgColor = Vec4(0, 0, 0, 0);
-
-	UILayer menu;
-	menu.name = "Menu";
-	menu.bgColor = Vec4(0.1f, 0.1f, 0.2f, 0.3f);
-	menu.afterPostProcess = true;
-
-	// --- UI ---
-	using namespace ::Localization::Generated;
-	UIButton button;
-	UIButton button2;
-	UIPicture picture;
-	UICrosshair crosshair;
-	crosshair.style = CrosshairStyle::Outline;
-	crosshair.radius = 4.0f;
-	crosshair.thickness = 1.0f;
-	ui.setCrosshair(&crosshair);
-	jobs.registerObject(button2);
-	hud.addControl(&button);
-	ui.pushLayer(hud);
-	UIElementDesc btndesc;
-	btndesc.anchor = UIAnchor::TopRight;
-	btndesc.color = Vec4(0.8f, 0.3f, 0.3f, 0.7f);
-	btndesc.position = Vec2(-10.0f, 10.0f);
-	btndesc.size = Vec2(150.0f, 100.0f);
-	button.desc = btndesc;
-	button.label = Ui::Hud::ExitButton;
-	button.fontSRV = font.atlasSRV;
-	button.fontData = &font;
-	ui.subscribe<UIClickEvent>(button, [&](const UIClickEvent& e) {
-		if (!e.pressed) {
-			if (e.control->guid() == button2.guid()) {
-				button.label = Ui::Hud::ChangedExitButton;
-				ui.popLayer();
-			}
-			else if (e.control->guid() == button.guid()) {
-				ui.pushLayer(menu);
-			}
-		}
-		});
-	menu.addControl(&button2);
-	UIElementDesc btn2desc;
-	btn2desc.anchor = UIAnchor::Center;
-	btn2desc.color = Vec4(0.8f, 0.3f, 0.3f, 0.7f);
-	btn2desc.position = Vec2(-10.0f, -10.0f);
-	btn2desc.size = Vec2(150.0f, 100.0f);
-	btn2desc.afterPostProcess = true;
-	button2.desc = btn2desc;
-	button2.label = Ui::Menu::ConfirmButton;
-	button2.fontSRV = font.atlasSRV;
-	button2.fontData = &font;
-	menu.addControl(&picture);
-	UIElementDesc picdesc;
-	picdesc.anchor = UIAnchor::BotLeft;
-	picdesc.size = Vec2(192.0f, 108.0f);
-	picdesc.position = Vec2(10.0f, -10.0f);
-	picdesc.afterPostProcess = true;
-	picture.desc = picdesc;
-	picture.textureSRV = loadTexture(ERes("14.jpg"), renderer.getDevice());
-
-	UITextInput textInput;
-	textInput.fontSRV = font.atlasSRV;
-	textInput.fontData = &font;
-	textInput.fontSize = 20.0f;
-	textInput.textColor = Vec4(1, 1, 1, 1);
-	UIElementDesc tidesc;
-	tidesc.anchor = UIAnchor::Center;
-	tidesc.size = Vec2(250.0f, 36.0f);
-	tidesc.position = Vec2(0, 40.0f);
-	tidesc.afterPostProcess = true;
-	textInput.desc = tidesc;
-	menu.addControl(&textInput);
-	ui.subscribe<UITextSubmitEvent>(textInput, [&](const UITextSubmitEvent& e) {
-		EInfo("Text submitted: {}", e.text);
-		});
+	// --- UI content ---
+	// RmlUi documents: Demo/ui/hud.rml (HUD, pre-post-process: crosshair, Exit button) and
+	// Demo/ui/menu.rml (Menu, after-post-process, initially hidden: dim backdrop, 14.jpg, Confirm
+	// button, text input, on-top crosshair). DemoUI owns the surfaces, the localization bridge (bare
+	// RML text keys -> LocalizedString) and the click/submit listeners. RmlUi loads msyh.ttc itself
+	// (family EnderUI) and decodes 14.jpg through its own file/render interfaces, so there is no
+	// FontLoader/loadTexture usage here any more.
+	DemoUI demoUI(ui);
+	if (!demoUI.initialize()) {
+		EError("Demo UI initialisation failed - the HUD/menu content is unavailable.");
+	}
 
 	// --- Debug UI ---
 	Object debugUIObj;
@@ -1704,6 +1635,9 @@ HALT
 					else if (langSelect == 2) {
 						LanguageRegistry::getInstance().setLanguage((LanguageId)Language::EnglishUS);
 					}
+					// RmlUi translates RML text when parsing: reload the HUD/menu documents (and
+					// refresh the changed Exit label) so the UI follows the language switch.
+					demoUI.onLanguageChanged();
 				}
 			}
 			debugUI.text("Script: {}", musicCtl.isRunning() ? "RUNNING" : "STOPPED");
@@ -1824,7 +1758,6 @@ HALT
 			postProcess.setDeltaTime(dt);
 			postProcess.resize(ww, wh);
 			debugUI.resize(ww, wh);
-			render2d.setScreenSize(ww, wh);
 			ui.setScreenSize(ww, wh);
 			createGBufferTextures(ww, wh);
 		}
@@ -1874,59 +1807,57 @@ HALT
 				EInfo("Hybrid ray tracing: {}", hybridRT ? "ON" : "OFF");
 			}
 		}
-		if (st.wasKeyPressedThisFrame(KeyCode::Num2)) {
-			static bool pushed = true;
-			pushed = !pushed;
-			if (pushed) {
-				ui.popMask();
+		// --- UI mouse routing (RmlUi) ---
+		// ImGui DebugUI keeps using window coordinates; the RmlUi surfaces live in target
+		// (framebuffer) pixels, so the GLFW cursor position is scaled by framebuffer/window (HiDPI).
+		// Only while the cursor is visible (F2, like before): the move is polled here, button
+		// press/release edges arrive from the GLFW mouse-button callback (DemoUI.hpp), and hiding the
+		// cursor releases any press the UI still holds and clears hover. (The old Num2 UI mask toggle
+		// was dropped with the custom UI; RmlUi surfaces clip themselves.)
+		{
+			if (input.isCursorVisible()) {
+				Vec2 pos = window.getCursorPos();
+				debugUI.setMousePos(pos.x, pos.y);
+				debugUI.setMouseButton(0, window.isMouseButtonDown(0));
+				debugUI.setMouseButton(1, window.isMouseButtonDown(2));
+				debugUI.setMouseButton(2, window.isMouseButtonDown(1));
+
+				F32 uiX = 0.0f, uiY = 0.0f;
+				if (DemoUiCursorToPixels(static_cast<GLFWwindow*>(window.glfwWindow()), uiX, uiY)) {
+					ui.processMouseMove(uiX, uiY);
+					uiInput.pointerActive = true;
+				}
 			}
 			else {
-				ui.pushMask(Vec2(0, 200), Vec2(1920, 800));
+				for (UInt32 b = 0; b < 3; ++b) {
+					if (uiInput.buttonsDown[b]) {
+						uiInput.buttonsDown[b] = false;
+						ui.processMouseButton(b, false);
+					}
+				}
+				if (uiInput.pointerActive) {
+					uiInput.pointerActive = false;
+					ui.processMouseLeave();
+				}
 			}
 		}
-		if (input.isCursorVisible()) {
-			Vec2 pos = window.getCursorPos();
-			debugUI.setMousePos(pos.x, pos.y);
-			debugUI.setMouseButton(0, window.isMouseButtonDown(0));
-			debugUI.setMouseButton(1, window.isMouseButtonDown(2));
-			debugUI.setMouseButton(2, window.isMouseButtonDown(1));
 
-			ui.setMousePos(pos.x, pos.y);
-			ui.setMouseDown(window.isMouseButtonDown(0));
-		}
-
-		// Crosshair logic (always visible, not dependent on cursor state)
-		if (!fly.boundToBody) {
-			ui.setCrosshairStyle(CrosshairStyle::None);
-		}
-		else {
-			F32 yr = glm::radians(fly.yaw), pr = glm::radians(fly.pitch);
-			Vec3 camDir(cos(pr) * cos(yr), sin(pr), cos(pr) * sin(yr));
-			RaycastHit hit = physicsWorld.raycast(fly.pos, camDir, 10.0f);
-			bool onFurina = false;
-			if (hit.hit) {
-				for (auto& h : physHandles) { if (h == hit.body) { onFurina = true; break; } }
-			}
-			ui.setCrosshairStyle(onFurina ? CrosshairStyle::Filled : CrosshairStyle::Outline);
-		}
-
-		ui.setDeltaTime(dt);
-
-		// Text input key handling (Backspace / Enter / Delete / Arrows)
+		// Crosshair (always visible, independent of cursor state): hidden while the camera is free-
+		// flying, outline ring when bound and the raycast misses, filled dot when it hits a Furina body.
+		// The #crosshair elements on both surfaces switch via the crosshair--outline / --filled classes.
 		{
-			GLFWwindow* gw = static_cast<GLFWwindow*>(window.glfwWindow());
-			static bool bsWas = false, enterWas = false, delWas = false, leftWas = false, rightWas = false;
-			bool bs = glfwGetKey(gw, GLFW_KEY_BACKSPACE) == GLFW_PRESS;
-			bool en = glfwGetKey(gw, GLFW_KEY_ENTER) == GLFW_PRESS;
-			bool dl = glfwGetKey(gw, GLFW_KEY_DELETE) == GLFW_PRESS;
-			bool lf = glfwGetKey(gw, GLFW_KEY_LEFT) == GLFW_PRESS;
-			bool rg = glfwGetKey(gw, GLFW_KEY_RIGHT) == GLFW_PRESS;
-			if (bs && !bsWas) ui.inputBackspace();
-			if (en && !enterWas) ui.inputSubmit();
-			if (dl && !delWas) ui.inputDelete();
-			if (lf && !leftWas) ui.inputCursorLeft();
-			if (rg && !rightWas) ui.inputCursorRight();
-			bsWas = bs; enterWas = en; delWas = dl; leftWas = lf; rightWas = rg;
+			DemoUI::CrosshairState crosshair = DemoUI::CrosshairState::None;
+			if (fly.boundToBody) {
+				F32 yr = glm::radians(fly.yaw), pr = glm::radians(fly.pitch);
+				Vec3 camDir(cos(pr) * cos(yr), sin(pr), cos(pr) * sin(yr));
+				RaycastHit hit = physicsWorld.raycast(fly.pos, camDir, 10.0f);
+				bool onFurina = false;
+				if (hit.hit) {
+					for (auto& h : physHandles) { if (h == hit.body) { onFurina = true; break; } }
+				}
+				crosshair = onFurina ? DemoUI::CrosshairState::Filled : DemoUI::CrosshairState::Outline;
+			}
+			demoUI.setCrosshair(crosshair);
 		}
 
 		// Rotate sun light with arrow keys
@@ -2378,7 +2309,7 @@ HALT
 				if (!rpWarned) { EError("RenderPipeline frame failed: {}", ToString(pr.error())); rpWarned = true; }
 			}
 		}
-		// The frame tail (UI layers, post-process execute, debug UI, present) is
+		// The frame tail (UI update/render, post-process execute, debug UI, present) is
 		// owned by the render pipeline's uiPost / postExecute / uiLate / debugUi /
 		// present passes.
 
@@ -2397,6 +2328,19 @@ HALT
 	rayTracing.shutdown();
 	denoising.shutdown();
 	meshShader.shutdown();
+	// Tear down the RmlUi UI and the 2D renderer while the device is still alive: UISubsystem owns
+	// RmlUi resources (textures, geometry, fonts) and Render2D owns its PSOs/SRBs, so both must be
+	// released before renderer.shutdown(). Clear the GLFW callbacks first (they point at uiInput/ui).
+	{
+		GLFWwindow* gw = static_cast<GLFWwindow*>(window.glfwWindow());
+		glfwSetWindowUserPointer(gw, nullptr);
+		glfwSetCharCallback(gw, nullptr);
+		glfwSetKeyCallback(gw, nullptr);
+		glfwSetMouseButtonCallback(gw, nullptr);
+		glfwSetScrollCallback(gw, nullptr);
+	}
+	ui.shutdown();
+	render2d.shutdown();
 	renderer.shutdown();
 	dofEffect->shutdown();
 	ssrEffect->shutdown();

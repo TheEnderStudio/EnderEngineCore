@@ -294,6 +294,7 @@ void* PostProcessSubsystem::getSceneSRV() const {
 	return p.hdrSRV.RawPtr();
 }
 void* PostProcessSubsystem::getHDRRTV() const { return m_impl->hdrRTV.RawPtr(); }
+void* PostProcessSubsystem::getBackBufferRTV() const { return m_impl->sc ? m_impl->sc->GetCurrentBackBufferRTV() : nullptr; }
 
 void PostProcessSubsystem::resize(UInt32 ww, UInt32 wh) {
 	if(ww==m_impl->w&&wh==m_impl->h) return;

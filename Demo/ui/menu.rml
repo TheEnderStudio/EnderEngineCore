@@ -1,0 +1,18 @@
+<rml>
+<head>
+	<title>Menu</title>
+	<link type="text/css" href="menu.rcss"/>
+</head>
+<body>
+	<!-- Menu surface: after-post-process phase. Hidden until the HUD Exit button is clicked. -->
+	<div id="menu_backdrop"></div>
+	<img id="menu_picture" src="../14.jpg"/>
+	<!-- Localized labels: raw text nodes are translation keys (RmlUi TranslateString hook).
+	     The label is a child element so the button can flex-centre it; click listeners stay on the button. -->
+	<button id="confirm_button" class="ui-button"><span id="confirm_label" class="ui-label">ui.menu.confirm_button</span></button>
+	<input id="chat_input" type="text"/>
+	<!-- The crosshair is repeated on the menu surface (last child = on top, pointer-events: none) so it
+	     stays visible over the backdrop/button/input like the old UI, which drew it in both passes. -->
+	<div id="crosshair" class="crosshair--outline"></div>
+</body>
+</rml>

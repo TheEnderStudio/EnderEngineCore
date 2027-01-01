@@ -82,6 +82,11 @@ $sources = @{
         @{ name = 'g_AutoExposureCS'; profile = 'cs_6_5' },
         @{ name = 'g_ToneMapPS'; profile = 'ps_6_5' }
     )
+    'Source/Engine/Rendering/Render2DSubsystem.cpp' = @(
+        @{ name = 'g_VS2D';      profile = 'vs_6_5' },
+        @{ name = 'g_PS2DTex';   profile = 'ps_6_5' },
+        @{ name = 'g_PS2DSolid'; profile = 'ps_6_5' }
+    )
     'Source/Engine/Rendering/VolumetricScreenSpace.cpp' = @(
         @{ name = 'g_ScreenMarchBody';    profile = 'cs_6_5'; prefix = 'g_DepthPrologueSingle' },
         @{ name = 'g_ScreenMarchBody';    profile = 'cs_6_5'; prefix = 'g_DepthPrologueMsaa'; as = 'g_ScreenMarchBody_MSAA' },
