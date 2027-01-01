@@ -5,7 +5,12 @@
 #include "PostProcessTypes.hpp"
 #include "PostProcessStack.hpp"
 
+namespace EnderEngine { namespace Rendering { class RenderSubsystem; } }
+
 EE_NAMESPACE_POSTPROCESS_BEGIN
+
+class TemporalAAEffect;
+class DofEffect;
 
 /// @brief Post-process subsystem managing tone mapping, bloom, and custom HLSL effects.
 class EE_API PostProcessSubsystem : public Subsystem {
@@ -28,19 +33,6 @@ public:
 	void setConfig(const PostProcessConfig& config);
 	/// @brief Get the current post-process configuration.
 	const PostProcessConfig& config() const;
-
-	/**
-	 * @brief Set a custom HLSL shader source.
-	 * @param source HLSL PS with entry point "customMain":
-	 *   float4 customMain(float3 color, float2 uv, Texture2D inputTex, SamplerState smp) : SV_TARGET.
-	 *   Empty string disables the custom effect.
-	 */
-	void setCustomShader(const String& source);
-
-	/**
-	 * @brief Trigger a full PSO rebuild (e.g., after changing custom shader).
-	 */
-	void rebuildPSO();
 
 	/// @brief Resize internal render targets.
 	void resize(UInt32 width, UInt32 height);
@@ -70,17 +62,8 @@ public:
 	 * TAA resolves into its own buffer, so the post-process has to read that instead of the
 	 * HDR target the scene was rendered into. Passing nullptr restores the HDR target.
 	 */
-	void setSceneSourceSRV(void* srv);
 
-	/// @brief Ambients occlusion from the SSAO pass; strength 0 (or a null SRV) disables it.
-	void setSsaoInput(void* aoSRV, F32 strength);
 
-	/// @brief SSR radiance (rgb) + confidence (a) from the SSR pass; strength 0 disables it.
-	void setSsrInput(void* ssrSRV, F32 strength);
-	/// @brief SSGI indirect radiance (rgb) from the SSGI pass; strength 0 disables it.
-	void setSsgiInput(void* ssgiSRV, F32 strength);
-	/// @brief The reconstructed normals, only consumed by the SSAO debug view.
-	void setSsaoNormalSRV(void* srv);
 	/// @brief Which debug view replaces the lit image (PostDebugView).
 	void setDebugView(PostDebugView view);
 
@@ -95,11 +78,17 @@ public:
 
 	/// @brief The ordered layer stack (IPostEffect) that runs on the HDR colour before tone mapping.
 	PostProcessStack& stack();
-	/// @brief Depth SRV handed to the layer stack as PostEffectFrame::depthSRV (call per frame).
-	void setEffectSceneDepth(void* depthSRV);
+	/// @brief Frame data handed to every layer (depth / world normals / camera). Call once per frame.
+	void setEffectFrameInputs(void* depthSRV, const Mat4& view, const Mat4& proj, const Vec3& cameraPos, const Vec2& jitterNDC);
+	/// @brief Frame context inputs (what used to be PostFXChain): the shared DiligentFX context is
+	/// fed from the TAA effect, autofocus polls the DOF effect, normals come from DepthNormalPass.
+	void setFrameContext(EnderEngine::Rendering::RenderSubsystem* renderer, TemporalAAEffect* taa, DofEffect* dof);
 
-	/// @brief Execute the post-process pipeline.
+	/// @brief Execute the post-process pipeline: run the layer stack over the HDR scene.
 	void execute();
+	/// @brief The terminal tone-map pass (auto exposure + tone map to the swap chain) for an input colour.
+	/// Called by the ToneMapEffect layer - the last effect of the stack.
+	void toneMapPass(const PostEffectFrame& frame, void* inputSRV);
 	/// @brief Present the final result to the swap chain.
 	void present();
 

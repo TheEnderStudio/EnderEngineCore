@@ -18,6 +18,7 @@ struct PostEffectFrame {
 	Mat4   view = Mat4(1.0f);
 	Mat4   proj = Mat4(1.0f);
 	Vec3   cameraPos = Vec3(0.0f);
+	Vec2   jitterNDC = Vec2(0.0f);   ///< Projection jitter applied this frame (TAA).
 	void*  depthSRV = nullptr;   ///< Single-sample scene depth (R32F view), may be null.
 	void*  normalSRV = nullptr;  ///< World-space normals reconstructed from depth, may be null.
 	void*  motionSRV = nullptr;  ///< Motion vectors (TAA), may be null.

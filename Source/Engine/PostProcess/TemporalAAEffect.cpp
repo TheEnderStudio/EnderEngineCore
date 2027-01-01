@@ -1,7 +1,8 @@
-#include <PostProcess/TemporalAASubsystem.hpp>
+#include <PostProcess/TemporalAAEffect.hpp>
 #include <PostProcess/PostFXShared.hpp>
 #include <Rendering/RenderSubsystem.hpp>
 #include <Core/Log.hpp>
+#include <glm/gtc/matrix_inverse.hpp>
 
 #include <Engine/Core/Types.hpp>
 
@@ -94,7 +95,7 @@ D::float4x4 toFxMatrix(const Mat4& m) {
 
 } // namespace
 
-struct TemporalAASubsystem::Impl {
+struct TemporalAAEffect::Impl {
 	Rendering::RenderSubsystem* renderer = nullptr;
 	bool enabled = false;
 	F32  stability = 0.9f;
@@ -137,7 +138,7 @@ struct TemporalAASubsystem::Impl {
 		const Vec2& jitterNDC, UInt32 index) const;
 };
 
-D::HLSL::CameraAttribs TemporalAASubsystem::Impl::makeCamera(const Mat4& view, const Mat4& proj,
+D::HLSL::CameraAttribs TemporalAAEffect::Impl::makeCamera(const Mat4& view, const Mat4& proj,
 	const Vec3& position, const Vec2& jitterNDCIn, UInt32 index) const {
 	D::HLSL::CameraAttribs cam{};
 	cam.f4Position = D::float4(position.x, position.y, position.z, 1.0f);
@@ -162,7 +163,7 @@ D::HLSL::CameraAttribs TemporalAASubsystem::Impl::makeCamera(const Mat4& view, c
 	return cam;
 }
 
-bool TemporalAASubsystem::Impl::createMotionResources() {
+bool TemporalAAEffect::Impl::createMotionResources() {
 	auto* dev = device();
 	if (!dev) return false;
 
@@ -202,7 +203,7 @@ bool TemporalAASubsystem::Impl::createMotionResources() {
 	return true;
 }
 
-bool TemporalAASubsystem::Impl::ensureTargets(UInt32 w, UInt32 h) {
+bool TemporalAAEffect::Impl::ensureTargets(UInt32 w, UInt32 h) {
 	auto* dev = device();
 	if (!dev || w == 0 || h == 0) return false;
 	if (motionTex && width == w && height == h) return true;
@@ -230,29 +231,29 @@ bool TemporalAASubsystem::Impl::ensureTargets(UInt32 w, UInt32 h) {
 	return motionSRV && motionUAV;
 }
 
-TemporalAASubsystem::TemporalAASubsystem() : Subsystem("TemporalAA"), m_impl(std::make_unique<Impl>()) {}
-TemporalAASubsystem::~TemporalAASubsystem() = default;
+TemporalAAEffect::TemporalAAEffect() : m_impl(std::make_unique<Impl>()) {}
+TemporalAAEffect::~TemporalAAEffect() = default;
 
-void TemporalAASubsystem::attachToRenderer(RenderSubsystem* r) { m_impl->renderer = r; }
-void TemporalAASubsystem::setPostFX(PostFXShared* shared) { m_impl->shared = shared; }
-PostFXShared* TemporalAASubsystem::postFX() const { return m_impl->shared; }
-void* TemporalAASubsystem::motionVectorSRV() const { return m_impl->motionSRV.RawPtr(); }
-void TemporalAASubsystem::prepare(UInt32 width, UInt32 height) { m_impl->ensureTargets(width, height); }
+void TemporalAAEffect::attachToRenderer(RenderSubsystem* r) { m_impl->renderer = r; }
+void TemporalAAEffect::setPostFX(PostFXShared* shared) { m_impl->shared = shared; }
+PostFXShared* TemporalAAEffect::postFX() const { return m_impl->shared; }
+void* TemporalAAEffect::motionVectorSRV() const { return m_impl->motionSRV.RawPtr(); }
+void TemporalAAEffect::prepare(UInt32 width, UInt32 height) { m_impl->ensureTargets(width, height); }
 
-void TemporalAASubsystem::setEnabled(bool enable) {
+void TemporalAAEffect::setEnabled(bool enable) {
 	auto& p = *m_impl;
 	if (p.enabled == enable) return;
 	p.enabled = enable;
 	p.resetPending = true; // switching on must not blend a stale history
 }
 
-bool TemporalAASubsystem::enabled() const { return m_impl->enabled; }
-void TemporalAASubsystem::setStability(F32 s) { m_impl->stability = std::clamp(s, 0.0f, 0.99f); }
-F32 TemporalAASubsystem::stability() const { return m_impl->stability; }
-void TemporalAASubsystem::resetHistory() { m_impl->resetPending = true; }
-F32 TemporalAASubsystem::lastResolveMs() const { return m_impl->lastMs; }
+bool TemporalAAEffect::enabled() const { return m_impl->enabled; }
+void TemporalAAEffect::setStability(F32 s) { m_impl->stability = std::clamp(s, 0.0f, 0.99f); }
+F32 TemporalAAEffect::stability() const { return m_impl->stability; }
+void TemporalAAEffect::resetHistory() { m_impl->resetPending = true; }
+F32 TemporalAAEffect::lastResolveMs() const { return m_impl->lastMs; }
 
-Vec2 TemporalAASubsystem::nextJitterPixels() {
+Vec2 TemporalAAEffect::nextJitterPixels() {
 	auto& p = *m_impl;
 	if (p.taa) {
 		const D::float2 j = p.taa->GetJitterOffset(0);
@@ -261,7 +262,7 @@ Vec2 TemporalAASubsystem::nextJitterPixels() {
 	return p.jitterPixels;
 }
 
-Result<void, CoreError> TemporalAASubsystem::onInitialize() {
+Result<void, CoreError> TemporalAAEffect::initialize() {
 	auto& p = *m_impl;
 	auto* dev = p.device();
 	auto* ctx = p.ctx();
@@ -289,7 +290,7 @@ Result<void, CoreError> TemporalAASubsystem::onInitialize() {
 	return {};
 }
 
-void TemporalAASubsystem::onShutdown() {
+void TemporalAAEffect::shutdown() {
 	auto& p = *m_impl;
 	// The DiligentFX effects own GPU resources; make sure none of their work is still in flight
 	// when they are destroyed.
@@ -307,7 +308,7 @@ void TemporalAASubsystem::onShutdown() {
 	p.hasPrevCamera = false;
 }
 
-void* TemporalAASubsystem::render(const TemporalAAInput& in) {
+void* TemporalAAEffect::render(const TemporalAAInput& in) {
 	auto& p = *m_impl;
 	if (!p.enabled || !p.ready || !in.colorSRV || !in.depthSRV) return in.colorSRV;
 	if (!p.ensureTargets(in.width, in.height)) return in.colorSRV;
@@ -377,4 +378,21 @@ void* TemporalAASubsystem::render(const TemporalAAInput& in) {
 	return resolved ? resolved : in.colorSRV;
 }
 
+void* TemporalAAEffect::process(const PostEffectFrame& frame, void* inputSRV) {
+	auto& p = *m_impl;
+	if (!p.enabled || !p.ready || !inputSRV || !frame.depthSRV) return inputSRV;
+	TemporalAAInput in{};
+	in.colorSRV = inputSRV;
+	in.depthSRV = frame.depthSRV;
+	in.width = frame.width;
+	in.height = frame.height;
+	in.view = frame.view;
+	in.proj = frame.proj;
+	in.cameraPos = frame.cameraPos;
+	in.jitterNDC = frame.jitterNDC;
+	in.jitteredViewProjInv = glm::inverse(frame.proj * frame.view);
+	in.frameIndex = frame.frameIndex;
+	void* out = render(in);
+	return out ? out : inputSRV;
+}
 EE_NAMESPACE_POSTPROCESS_END

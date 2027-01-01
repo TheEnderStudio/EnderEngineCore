@@ -44,23 +44,43 @@ $sources = @{
     # Both volumetric backends prepend a depth prologue per variant (single-sample / MSAA),
     # so the script composes the same source the runtime does.
     # Post-process shaders were previously only ever compiled at runtime by the backend.
-    'Source/Engine/PostProcess/DofSubsystem.cpp' = @(
+    'Source/Engine/PostProcess/TemporalAAEffect.cpp' = @(
+        @{ name = 'g_MotionVectorCS'; profile = 'cs_6_5' }
+    )
+    'Source/Engine/PostProcess/DofEffect.cpp' = @(
         @{ name = 'g_FocusDepthCS'; profile = 'cs_6_5' }
     )
     'Source/Engine/PostProcess/DepthNormalPass.cpp' = @(
         @{ name = 'g_DepthNormalCS'; profile = 'cs_6_5' }
     )
-    'Source/Engine/PostProcess/SsgiSubsystem.cpp' = @(
+    'Source/Engine/PostProcess/BloomEffect.cpp' = @(
+        @{ name = 'g_BloomVS';          profile = 'vs_6_5' },
+        @{ name = 'g_BloomBrightPS';    profile = 'ps_6_5' },
+        @{ name = 'g_BloomBlurPS';      profile = 'ps_6_5' },
+        @{ name = 'g_BloomCompositePS'; profile = 'ps_6_5' }
+    )
+    'Source/Engine/PostProcess/SsgiEffect.cpp' = @(
         @{ name = 'g_SsgiCS';     profile = 'cs_6_5' },
         @{ name = 'g_SsgiBlurCS'; profile = 'cs_6_5' },
-        @{ name = 'g_SsgiTemporalCS'; profile = 'cs_6_5' }
+        @{ name = 'g_SsgiTemporalCS'; profile = 'cs_6_5' },
+        @{ name = 'g_SsgiCompositeVS'; profile = 'vs_6_5' },
+        @{ name = 'g_SsgiCompositePS'; profile = 'ps_6_5' }
+    )
+    'Source/Engine/PostProcess/SsrEffect.cpp' = @(
+        @{ name = 'g_SsrCompositeVS'; profile = 'vs_6_5' },
+        @{ name = 'g_SsrCompositePS'; profile = 'ps_6_5' }
+    )
+    'Source/Engine/PostProcess/SsaoEffect.cpp' = @(
+        @{ name = 'g_SsaoCompositeVS'; profile = 'vs_6_5' },
+        @{ name = 'g_SsaoCompositePS'; profile = 'ps_6_5' }
+    )
+    'Source/Engine/PostProcess/PixelPostEffect.cpp' = @(
+        @{ name = 'g_PostEffectVS'; profile = 'vs_6_5' }
     )
     'Source/Engine/PostProcess/PostProcessSubsystem.cpp' = @(
         @{ name = 'g_FS_VS';     profile = 'vs_6_5' },
         @{ name = 'g_AutoExposureCS'; profile = 'cs_6_5' },
-        @{ name = 'g_ToneMapPS'; profile = 'ps_6_5' },
-        @{ name = 'g_BrightPS';  profile = 'ps_6_5' },
-        @{ name = 'g_BlurPS';    profile = 'ps_6_5' }
+        @{ name = 'g_ToneMapPS'; profile = 'ps_6_5' }
     )
     'Source/Engine/Rendering/VolumetricScreenSpace.cpp' = @(
         @{ name = 'g_ScreenMarchBody';    profile = 'cs_6_5'; prefix = 'g_DepthPrologueSingle' },

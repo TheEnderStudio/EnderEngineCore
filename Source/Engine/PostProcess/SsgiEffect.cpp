@@ -1,6 +1,7 @@
-#include <PostProcess/SsgiSubsystem.hpp>
+#include <PostProcess/SsgiEffect.hpp>
 #include <Rendering/RenderSubsystem.hpp>
 #include <Core/Log.hpp>
+#include <glm/gtc/matrix_inverse.hpp>
 
 #include <DiligentCore/Graphics/GraphicsEngine/interface/RenderDevice.h>
 #include <DiligentCore/Graphics/GraphicsEngine/interface/DeviceContext.h>
@@ -219,7 +220,30 @@ D::float4x4 toFxMatrix(const Mat4& m) {
 
 } // namespace
 
-struct SsgiSubsystem::Impl {
+static const char* g_SsgiCompositeVS = R"(
+struct VSOut { float4 Pos : SV_POSITION; float2 UV : TEXCOORD0; };
+VSOut main(uint vid : SV_VertexID) {
+    VSOut o;
+    float2 uv = float2((vid << 1) & 2, vid & 2);
+    o.Pos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    o.UV = uv;
+    return o;
+}
+)";
+
+static const char* g_SsgiCompositePS = R"(
+Texture2D<float4> g_Input : register(t0);
+Texture2D<float4> g_Ssgi  : register(t1);   // accumulated indirect radiance
+SamplerState      g_Input_sampler : register(s0);
+cbuffer SsgiApplyCB : register(b0) { float g_SsgiStrength; float3 _pad; };
+struct PSIn { float4 Pos : SV_POSITION; float2 UV : TEXCOORD0; };
+float4 main(PSIn i) : SV_TARGET {
+    float3 c = g_Input.Sample(g_Input_sampler, i.UV).rgb;
+    c += g_Ssgi.SampleLevel(g_Input_sampler, i.UV, 0).rgb * g_SsgiStrength;
+    return float4(c, 1.0);
+}
+)";
+struct SsgiEffect::Impl {
 	RenderSubsystem* renderer = nullptr;
 	PostFXShared* shared = nullptr;
 	bool enabled = false;
@@ -244,6 +268,14 @@ struct SsgiSubsystem::Impl {
 	Mat4 prevVP = Mat4(1.0f);
 	F32 lastMs = 0.0f;
 
+	// Composite pass (additive): out = input + gi * strength.
+	D::RefCntAutoPtr<D::IShader> shCompVS, shCompPS;
+	D::RefCntAutoPtr<D::IPipelineState> psoComp;
+	D::RefCntAutoPtr<D::IShaderResourceBinding> srbComp;
+	D::RefCntAutoPtr<D::IBuffer> cbComp;
+	D::RefCntAutoPtr<D::ITexture> outTex;
+	D::RefCntAutoPtr<D::ITextureView> outSRV, outRTV;
+	UInt32 outW = 0, outH = 0;
 	D::IRenderDevice* device() const {
 		return renderer ? static_cast<D::IRenderDevice*>(renderer->getDevice()) : nullptr;
 	}
@@ -252,29 +284,29 @@ struct SsgiSubsystem::Impl {
 	}
 };
 
-SsgiSubsystem::SsgiSubsystem() : Subsystem("Ssgi"), m_impl(std::make_unique<Impl>()) {}
-SsgiSubsystem::~SsgiSubsystem() = default;
+SsgiEffect::SsgiEffect() : m_impl(std::make_unique<Impl>()) {}
+SsgiEffect::~SsgiEffect() = default;
 
-void SsgiSubsystem::attachToRenderer(RenderSubsystem* r) { m_impl->renderer = r; }
-void SsgiSubsystem::setPostFX(PostFXShared* s) { m_impl->shared = s; }
+void SsgiEffect::attachToRenderer(RenderSubsystem* r) { m_impl->renderer = r; }
+void SsgiEffect::setPostFX(PostFXShared* s) { m_impl->shared = s; }
 
-void SsgiSubsystem::setEnabled(bool e) {
+void SsgiEffect::setEnabled(bool e) {
 	auto& p = *m_impl;
 	if (p.enabled == e) return;
 	p.enabled = e;
 	p.resetPending = true;
 }
-bool SsgiSubsystem::enabled() const { return m_impl->enabled; }
-void SsgiSubsystem::setStrength(F32 s) { m_impl->strength = std::clamp(s, 0.0f, 3.0f); }
-F32 SsgiSubsystem::strength() const { return m_impl->strength; }
-void SsgiSubsystem::setRadius(F32 r) { m_impl->radius = std::max(r, 0.05f); }
-F32 SsgiSubsystem::radius() const { return m_impl->radius; }
-void SsgiSubsystem::setTemporalStability(F32 s) { m_impl->stability = std::clamp(s, 0.0f, 0.98f); }
-F32 SsgiSubsystem::temporalStability() const { return m_impl->stability; }
-void SsgiSubsystem::resetHistory() { m_impl->resetPending = true; }
-F32 SsgiSubsystem::lastRenderMs() const { return m_impl->lastMs; }
+bool SsgiEffect::enabled() const { return m_impl->enabled; }
+void SsgiEffect::setStrength(F32 s) { m_impl->strength = std::clamp(s, 0.0f, 3.0f); }
+F32 SsgiEffect::strength() const { return m_impl->strength; }
+void SsgiEffect::setRadius(F32 r) { m_impl->radius = std::max(r, 0.05f); }
+F32 SsgiEffect::radius() const { return m_impl->radius; }
+void SsgiEffect::setTemporalStability(F32 s) { m_impl->stability = std::clamp(s, 0.0f, 0.98f); }
+F32 SsgiEffect::temporalStability() const { return m_impl->stability; }
+void SsgiEffect::resetHistory() { m_impl->resetPending = true; }
+F32 SsgiEffect::lastRenderMs() const { return m_impl->lastMs; }
 
-Result<void, CoreError> SsgiSubsystem::onInitialize() {
+Result<void, CoreError> SsgiEffect::initialize() {
 	auto& p = *m_impl;
 	auto* dev = p.device();
 	if (!dev) { EError("SSGI: no renderer attached"); return CoreError::OperationFailed; }
@@ -317,12 +349,52 @@ Result<void, CoreError> SsgiSubsystem::onInitialize() {
 	dev->CreateBuffer(bd, nullptr, &p.cbTemporal);
 	if (!p.cbMain || !p.cbBlur || !p.cbTemporal) { EError("SSGI: constant buffer creation failed"); return CoreError::OperationFailed; }
 
+	// Composite pass resources: additive composite of the GI radiance back onto the input colour.
+	{
+		D::ShaderCreateInfo sci2; sci2.Desc.ShaderType = D::SHADER_TYPE_VERTEX; sci2.Desc.Name = "SsgiApplyVS";
+		sci2.EntryPoint = "main"; sci2.SourceLanguage = D::SHADER_SOURCE_LANGUAGE_HLSL;
+		sci2.Desc.UseCombinedTextureSamplers = true;
+		sci2.Source = g_SsgiCompositeVS; sci2.SourceLength = (D::Uint32)strlen(g_SsgiCompositeVS);
+		dev->CreateShader(sci2, &p.shCompVS);
+		sci2.Desc.ShaderType = D::SHADER_TYPE_PIXEL; sci2.Desc.Name = "SsgiApplyPS";
+		sci2.Source = g_SsgiCompositePS; sci2.SourceLength = (D::Uint32)strlen(g_SsgiCompositePS);
+		dev->CreateShader(sci2, &p.shCompPS);
+		if (!p.shCompVS || !p.shCompPS || p.shCompVS->GetStatus() != D::SHADER_STATUS_READY || p.shCompPS->GetStatus() != D::SHADER_STATUS_READY) {
+			EError("SSGI: apply shader failed to compile"); return CoreError::OperationFailed;
+		}
+		D::GraphicsPipelineStateCreateInfo pci; pci.PSODesc.Name = "SsgiApplyPSO"; pci.PSODesc.PipelineType = D::PIPELINE_TYPE_GRAPHICS;
+		pci.pVS = p.shCompVS; pci.pPS = p.shCompPS;
+		pci.GraphicsPipeline.NumRenderTargets = 1;
+		pci.GraphicsPipeline.RTVFormats[0] = D::TEX_FORMAT_RGBA16_FLOAT;
+		pci.GraphicsPipeline.PrimitiveTopology = D::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+		pci.GraphicsPipeline.RasterizerDesc.CullMode = D::CULL_MODE_NONE;
+		pci.GraphicsPipeline.DepthStencilDesc.DepthEnable = false;
+		pci.GraphicsPipeline.SmplDesc.Count = 1;
+		D::ShaderResourceVariableDesc vars[] = {
+			{D::SHADER_TYPE_PIXEL, "g_Input", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+			{D::SHADER_TYPE_PIXEL, "g_Ssgi", D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+		};
+		pci.PSODesc.ResourceLayout.Variables = vars; pci.PSODesc.ResourceLayout.NumVariables = 2;
+		pci.PSODesc.ResourceLayout.DefaultVariableType = D::SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
+		D::SamplerDesc smp; smp.MinFilter = D::FILTER_TYPE_LINEAR; smp.MagFilter = D::FILTER_TYPE_LINEAR; smp.MipFilter = D::FILTER_TYPE_LINEAR;
+		smp.AddressU = D::TEXTURE_ADDRESS_CLAMP; smp.AddressV = D::TEXTURE_ADDRESS_CLAMP; smp.AddressW = D::TEXTURE_ADDRESS_CLAMP;
+		D::ImmutableSamplerDesc ims[] = {{D::SHADER_TYPE_PIXEL, "g_Input", smp}};
+		pci.PSODesc.ResourceLayout.ImmutableSamplers = ims; pci.PSODesc.ResourceLayout.NumImmutableSamplers = 1;
+		dev->CreateGraphicsPipelineState(pci, &p.psoComp);
+		if (!p.psoComp) { EError("SSGI: apply PSO creation failed"); return CoreError::OperationFailed; }
+		D::BufferDesc cbd; cbd.Name = "SsgiApplyCB"; cbd.Size = 16; cbd.BindFlags = D::BIND_UNIFORM_BUFFER;
+		cbd.Usage = D::USAGE_DYNAMIC; cbd.CPUAccessFlags = D::CPU_ACCESS_WRITE;
+		dev->CreateBuffer(cbd, nullptr, &p.cbComp);
+		if (!p.cbComp) { EError("SSGI: apply CB creation failed"); return CoreError::OperationFailed; }
+		if (auto* v = p.psoComp->GetStaticVariableByName(D::SHADER_TYPE_PIXEL, "SsgiApplyCB")) v->Set(p.cbComp);
+		p.psoComp->CreateShaderResourceBinding(&p.srbComp, true);
+	}
 	p.ready = true;
 	EInfo("SSGI: ready (half-res screen-space diffuse GI, 4 rays x 16 steps + bilateral blur + temporal accumulation)");
 	return {};
 }
 
-void SsgiSubsystem::onShutdown() {
+void SsgiEffect::shutdown() {
 	auto& p = *m_impl;
 	if (auto* context = p.ctx()) context->WaitForIdle();
 	p.traceTex.Release(); p.blurTex.Release();
@@ -335,12 +407,15 @@ void SsgiSubsystem::onShutdown() {
 	p.srbMain.Release(); p.srbBlur.Release(); p.srbTemporal.Release();
 	p.shMain.Release(); p.shBlur.Release(); p.shTemporal.Release();
 	p.cbMain.Release(); p.cbBlur.Release(); p.cbTemporal.Release();
+	p.srbComp.Release(); p.psoComp.Release(); p.shCompVS.Release(); p.shCompPS.Release(); p.cbComp.Release();
+	p.outTex.Release(); p.outSRV.Release(); p.outRTV.Release();
+	p.outW = p.outH = 0;
 	p.ready = false;
 	p.w = p.h = 0;
 	p.hasPrev = false; p.resetPending = true;
 }
 
-void* SsgiSubsystem::render(const SsgiInput& in) {
+void* SsgiEffect::render(const SsgiInput& in) {
 	auto& p = *m_impl;
 	if (!p.enabled || !p.ready || !in.colorSRV || !in.depthSRV || !in.normalSRV) return nullptr;
 	auto* dev = p.device(); auto* ctx = p.ctx();
@@ -464,4 +539,53 @@ void* SsgiSubsystem::render(const SsgiInput& in) {
 	return p.histSRV[cur].RawPtr();
 }
 
+void SsgiEffect::onResize(UInt32 width, UInt32 height) {
+	auto& p = *m_impl;
+	p.outTex.Release(); p.outSRV.Release(); p.outRTV.Release();
+	p.outW = width; p.outH = height;
+	auto* dev = p.device();
+	if (!dev || width == 0 || height == 0) return;
+	D::TextureDesc td; td.Name = "SsgiEffectOut"; td.Type = D::RESOURCE_DIM_TEX_2D;
+	td.Width = width; td.Height = height; td.Format = D::TEX_FORMAT_RGBA16_FLOAT;
+	td.BindFlags = D::BIND_SHADER_RESOURCE | D::BIND_RENDER_TARGET; td.Usage = D::USAGE_DEFAULT;
+	dev->CreateTexture(td, nullptr, &p.outTex);
+	if (p.outTex) {
+		p.outSRV = p.outTex->GetDefaultView(D::TEXTURE_VIEW_SHADER_RESOURCE);
+		p.outRTV = p.outTex->GetDefaultView(D::TEXTURE_VIEW_RENDER_TARGET);
+	}
+}
+
+void* SsgiEffect::process(const PostEffectFrame& frame, void* inputSRV) {
+	auto& p = *m_impl;
+	if (!p.enabled || !p.ready || !inputSRV) return inputSRV;
+	if (!frame.depthSRV || !frame.normalSRV) return inputSRV;
+	auto* ctx = p.ctx();
+	if (!ctx) return inputSRV;
+	if (frame.width != p.outW || frame.height != p.outH) onResize(frame.width, frame.height);
+	if (!p.outTex || !p.outSRV || !p.outRTV) return inputSRV;
+
+	SsgiInput in{};
+	in.colorSRV = inputSRV;
+	in.depthSRV = frame.depthSRV;
+	in.normalSRV = frame.normalSRV;
+	in.viewProj = frame.proj * frame.view;
+	in.viewProjInv = glm::inverse(frame.proj * frame.view);
+	in.cameraPos = frame.cameraPos;
+	in.width = frame.width; in.height = frame.height;
+	in.frameIndex = frame.frameIndex;
+	void* gi = render(in);
+	if (!gi) return inputSRV;
+
+	{ float b[4] = { p.strength, 0.0f, 0.0f, 0.0f }; void* m = nullptr; ctx->MapBuffer(p.cbComp, D::MAP_WRITE, D::MAP_FLAG_DISCARD, m); if (m) { memcpy(m, b, 16); ctx->UnmapBuffer(p.cbComp, D::MAP_WRITE); } }
+	if (auto* v = p.srbComp->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_Input")) v->Set(static_cast<D::ITextureView*>(inputSRV), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+	if (auto* v = p.srbComp->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_Ssgi")) v->Set(static_cast<D::ITextureView*>(gi), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+	auto* rtv = p.outRTV.RawPtr();
+	ctx->SetRenderTargets(1, &rtv, nullptr, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+	ctx->SetPipelineState(p.psoComp);
+	ctx->CommitShaderResources(p.srbComp, D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+	D::DrawAttribs da; da.NumVertices = 3; da.Flags = D::DRAW_FLAG_VERIFY_ALL;
+	ctx->Draw(da);
+
+	return p.outSRV.RawPtr();
+}
 EE_NAMESPACE_POSTPROCESS_END

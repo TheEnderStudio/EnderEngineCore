@@ -1,9 +1,11 @@
 #pragma once
 /**
- * @file TemporalAASubsystem.hpp
+ * @file TemporalAAEffect.hpp
  * @brief TAA on top of DiligentFX: jittered rendering, motion vectors, temporal resolve.
  */
 #include <Engine/Core/Subsystem.hpp>
+#include "PostEffect.hpp"
+#include "Errors.hpp"
 
 namespace EnderEngine { namespace Rendering { class RenderSubsystem; } }
 namespace EnderEngine { namespace PostProcess { class PostFXShared; } }
@@ -36,13 +38,13 @@ struct TemporalAAInput {
 /// Motion vectors are camera-only for now: geometry that moves within the world does not
 /// produce its own velocity, so a fast-moving object can ghost. Per-object motion needs the
 /// previous world matrix per draw, which is a separate step.
-class EE_API TemporalAASubsystem : public Subsystem {
+class EE_API TemporalAAEffect : public IPostEffect {
 public:
-	TemporalAASubsystem();
-	~TemporalAASubsystem() override;
+	TemporalAAEffect();
+	~TemporalAAEffect() override;
 
-	EE_NO_COPY(TemporalAASubsystem)
-	EE_NO_MOVE(TemporalAASubsystem)
+	EE_NO_COPY(TemporalAAEffect)
+	EE_NO_MOVE(TemporalAAEffect)
 
 	/// @brief Attach to the renderer (device/context access).
 	void attachToRenderer(EnderEngine::Rendering::RenderSubsystem* renderer);
@@ -56,7 +58,7 @@ public:
 	void prepare(UInt32 width, UInt32 height);
 
 	void setEnabled(bool enable);
-	EE_NODISCARD bool enabled() const;
+	bool enabled() const override;
 
 	/// @brief Temporal blend factor, higher = more history (0.9 is a good default).
 	void setStability(F32 stability);
@@ -80,9 +82,12 @@ public:
 	/// @brief GPU time of the resolve, in milliseconds (0 when unknown).
 	EE_NODISCARD F32 lastResolveMs() const;
 
-protected:
-	Result<void, CoreError> onInitialize() override;
-	void onShutdown() override;
+	// IPostEffect
+	const char* name() const override { return "TAA"; }
+	void* process(const PostEffectFrame& frame, void* inputSRV) override;
+
+	Result<void, CoreError> initialize();
+	void shutdown();
 
 private:
 	struct Impl;

@@ -1,6 +1,6 @@
 #pragma once
 /**
- * @file SsgiSubsystem.hpp
+ * @file SsgiEffect.hpp
  * @brief Screen-space diffuse global illumination for the forward raster path.
  *
  * A hand-written compute pass: from the depth buffer every (half-res) pixel casts a few
@@ -9,6 +9,8 @@
  * added to the scene in the tone map (g_Ssgi), like SSAO/SSR are.
  */
 #include <Engine/Core/Subsystem.hpp>
+#include "PostEffect.hpp"
+#include "Errors.hpp"
 
 namespace EnderEngine { namespace Rendering { class RenderSubsystem; } }
 
@@ -30,19 +32,19 @@ struct SsgiInput {
 };
 
 /// @brief Screen-space diffuse GI: ray-marched bounce light added in the tone map.
-class EE_API SsgiSubsystem : public Subsystem {
+class EE_API SsgiEffect : public IPostEffect {
 public:
-	SsgiSubsystem();
-	~SsgiSubsystem() override;
+	SsgiEffect();
+	~SsgiEffect() override;
 
-	EE_NO_COPY(SsgiSubsystem)
-	EE_NO_MOVE(SsgiSubsystem)
+	EE_NO_COPY(SsgiEffect)
+	EE_NO_MOVE(SsgiEffect)
 
 	void attachToRenderer(EnderEngine::Rendering::RenderSubsystem* renderer);
 	void setPostFX(PostFXShared* shared);
 
 	void setEnabled(bool enable);
-	EE_NODISCARD bool enabled() const;
+	bool enabled() const override;
 	/// Additive weight of the indirect light in the tone map (0 = off).
 	void setStrength(F32 strength);
 	EE_NODISCARD F32 strength() const;
@@ -61,9 +63,13 @@ public:
 
 	EE_NODISCARD F32 lastRenderMs() const;
 
-protected:
-	Result<void, CoreError> onInitialize() override;
-	void onShutdown() override;
+	// IPostEffect
+	const char* name() const override { return "SSGI"; }
+	void onResize(UInt32 width, UInt32 height) override;
+	void* process(const PostEffectFrame& frame, void* inputSRV) override;
+
+	Result<void, CoreError> initialize();
+	void shutdown();
 
 private:
 	struct Impl;

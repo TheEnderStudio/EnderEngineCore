@@ -63,10 +63,6 @@ enum class PostDebugView : UInt32 {
 	FogTransmittance = 2,
 	FogBoth = 3,
 	SpotShadow = 4,
-	Ssao = 5,            ///< Raw ambient occlusion (1 = unoccluded).
-	Normals = 6,         ///< Depth-reconstructed world normals.
-	Ssr = 7,             ///< Raw SSR reflected radiance.
-	Ssgi = 8,            ///< Raw SSGI indirect radiance.
 };
 
 struct PostProcessConfig {
@@ -76,7 +72,6 @@ struct PostProcessConfig {
 	AutoExposureConfig autoExposure;
 	BloomConfig   bloom;
 	bool          enabled     = true;   ///< Skip entire post-process when false.
-	String        customShader;         ///< HLSL source for Custom effect (entry: "customMain").
 	UInt8         sampleCount = 4;      ///< MSAA sample count for the HDR render target (1=off, 2/4/8).
 };
 

@@ -659,30 +659,18 @@ RenderPipeline::RenderPipeline(Jobs::JobExecutor& executor, const RenderPipeline
 	impl->link(uiPost, { scene, compose, volumetric });
 
 	PipelineTaskId postExecute = addTask(RenderPass::PostExecute, impl->timed([c](const PipelineFrameContext& context) -> Result<void, CoreError> {
-		static UInt32 taaFrameCounter = 0;
-		RenderFrame& frame = *static_cast<RenderFrame*>(context.payload);
-		RenderSubsystem& renderer = *c->renderer;
-		// ---- screen-space post chain (TAA, SSAO) ------------------------------------------
-		// The chain lives in Engine/PostProcess and owns the order + wiring; the pipeline only
-		// supplies this frame's data.
-		if (c->postChain && c->postProcess) {
-			PostProcess::PostFXFrame pf{};
-			pf.sceneSRV = c->postProcess->getSceneSRV();
-			pf.depthSRV = renderer.msaaSamples() <= 1
-				? renderer.getDepthFloatSRV()
-				: renderer.getTextureSRV(frame.resolveDepth);
-			pf.width = frame.width;
-			pf.height = frame.height;
-			pf.view = frame.view;
-			pf.proj = frame.proj;
-			pf.cameraPos = frame.cameraPos;
-			pf.jitterNDC = renderer.projectionJitter();
-			c->postChain->render(pf);
-			c->postProcess->setEffectSceneDepth(pf.depthSRV);
-		}
+	RenderFrame& frame = *static_cast<RenderFrame*>(context.payload);
+	RenderSubsystem& renderer = *c->renderer;
+	// ---- post-process layer stack: TAA, SSAO, SSR, SSGI, DOF, Bloom, CRT, ToneMap --------
+	if (c->postProcess) {
+		void* depthSRV = renderer.msaaSamples() <= 1
+			? renderer.getDepthFloatSRV()
+			: renderer.getTextureSRV(frame.resolveDepth);
+		c->postProcess->setEffectFrameInputs(depthSRV, frame.view, frame.proj, frame.cameraPos, renderer.projectionJitter());
 		c->postProcess->execute();
-		return {};
-	}), PipelineTaskMode::MainThread, c->postProcess);
+	}
+	return {};
+}), PipelineTaskMode::MainThread, c->postProcess);
 	impl->link(postExecute, uiPost);
 
 	PipelineTaskId uiLate = addTask(RenderPass::UiLate, impl->timed([c](const PipelineFrameContext&) -> Result<void, CoreError> {

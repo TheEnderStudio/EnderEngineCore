@@ -1,9 +1,11 @@
 #pragma once
 /**
- * @file DofSubsystem.hpp
+ * @file DofEffect.hpp
  * @brief Depth of field (DiligentFX) on the resolved HDR colour and scene depth.
  */
 #include <Engine/Core/Subsystem.hpp>
+#include "PostEffect.hpp"
+#include "Errors.hpp"
 
 namespace EnderEngine { namespace Rendering { class RenderSubsystem; } }
 
@@ -23,19 +25,19 @@ struct DofInput {
 ///
 /// The lens (focal length, f-stop, focus distance) rides in the shared DiligentFX camera, so the
 /// values set here reach the CoC shader through PostFXShared.
-class EE_API DofSubsystem : public Subsystem {
+class EE_API DofEffect : public IPostEffect {
 public:
-	DofSubsystem();
-	~DofSubsystem() override;
+	DofEffect();
+	~DofEffect() override;
 
-	EE_NO_COPY(DofSubsystem)
-	EE_NO_MOVE(DofSubsystem)
+	EE_NO_COPY(DofEffect)
+	EE_NO_MOVE(DofEffect)
 
 	void attachToRenderer(EnderEngine::Rendering::RenderSubsystem* renderer);
 	void setPostFX(PostFXShared* shared);
 
 	void setEnabled(bool enable);
-	EE_NODISCARD bool enabled() const;
+	bool enabled() const override;
 
 	/// Focus distance in world units.
 	void setFocusDistance(F32 distance);
@@ -67,9 +69,12 @@ public:
 
 	EE_NODISCARD F32 lastRenderMs() const;
 
-protected:
-	Result<void, CoreError> onInitialize() override;
-	void onShutdown() override;
+	// IPostEffect
+	const char* name() const override { return "DOF"; }
+	void* process(const PostEffectFrame& frame, void* inputSRV) override;
+
+	Result<void, CoreError> initialize();
+	void shutdown();
 
 private:
 	struct Impl;

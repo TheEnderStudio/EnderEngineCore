@@ -88,6 +88,7 @@ Result<void, CoreError> PixelPostEffect::initialize() {
 	{
 		D::ShaderCreateInfo sci; sci.Desc.ShaderType = D::SHADER_TYPE_VERTEX; sci.Desc.Name = "PixelPostEffectVS";
 		sci.EntryPoint = "main"; sci.SourceLanguage = D::SHADER_SOURCE_LANGUAGE_HLSL;
+		sci.Desc.UseCombinedTextureSamplers = true;
 		sci.Source = g_PostEffectVS; sci.SourceLength = (D::Uint32)strlen(g_PostEffectVS);
 		dev->CreateShader(sci, &p.vs);
 		if (!p.vs || p.vs->GetStatus() != D::SHADER_STATUS_READY) { EError("PixelPostEffect '{}': vertex shader failed", p.name); return CoreError::OperationFailed; }
@@ -95,6 +96,7 @@ Result<void, CoreError> PixelPostEffect::initialize() {
 	{
 		D::ShaderCreateInfo sci; sci.Desc.ShaderType = D::SHADER_TYPE_PIXEL; sci.Desc.Name = "PixelPostEffectPS";
 		sci.EntryPoint = "main"; sci.SourceLanguage = D::SHADER_SOURCE_LANGUAGE_HLSL;
+		sci.Desc.UseCombinedTextureSamplers = true;
 		sci.Source = p.pixelSource; sci.SourceLength = (D::Uint32)strlen(p.pixelSource);
 		dev->CreateShader(sci, &p.ps);
 		if (!p.ps || p.ps->GetStatus() != D::SHADER_STATUS_READY) { EError("PixelPostEffect '{}': pixel shader failed to compile", p.name); return CoreError::OperationFailed; }

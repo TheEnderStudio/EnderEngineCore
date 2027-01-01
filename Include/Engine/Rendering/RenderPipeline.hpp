@@ -11,10 +11,8 @@
 #include <Engine/Rendering/RayTracingSubsystem.hpp>
 #include <Engine/Rendering/DenoisingSubsystem.hpp>
 #include <Engine/Rendering/VolumetricSubsystem.hpp>
-#include <Engine/PostProcess/TemporalAASubsystem.hpp>
-#include <Engine/PostProcess/SsaoSubsystem.hpp>
-#include <Engine/PostProcess/SsrSubsystem.hpp>
-#include <Engine/PostProcess/PostFXChain.hpp>
+#include <Engine/PostProcess/TemporalAAEffect.hpp>
+#include <Engine/PostProcess/SsrEffect.hpp>
 #include <Engine/PostProcess/PostProcessSubsystem.hpp>
 #include <Engine/Rendering/DebugUISubsystem.hpp>
 #include <Engine/Rendering/ComputeSubsystem.hpp>
@@ -216,10 +214,8 @@ struct RenderPipelineContext {
 	RayTracingSubsystem* rayTracing = nullptr;///< Required.
 	DenoisingSubsystem* denoising = nullptr;  ///< Required.
 	VolumetricSubsystem* volumetric = nullptr;///< Optional: enables the fog pass when set.
-	PostProcess::TemporalAASubsystem* taa = nullptr;       ///< Optional: resolves the HDR image before post.
-	PostProcess::SsaoSubsystem* ssao = nullptr;            ///< Optional: ambient occlusion, raster path.
-	PostProcess::SsrSubsystem* ssr = nullptr;              ///< Optional: screen-space reflections, raster path.
-	PostProcess::PostFXChain* postChain = nullptr;        ///< Optional: orders TAA / SSAO for the frame.
+	PostProcess::TemporalAAEffect* taa = nullptr;       ///< Optional: resolves the HDR image before post.
+	PostProcess::SsrEffect* ssr = nullptr;              ///< Optional: screen-space reflections, raster path.
 	PostProcess::PostProcessSubsystem* postProcess = nullptr; ///< Required.
 	UI::UISubsystem* ui = nullptr;            ///< Required.
 	DebugUISubsystem* debugUI = nullptr;      ///< Required.

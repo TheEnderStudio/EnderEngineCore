@@ -1,6 +1,12 @@
 #include <PostProcess/PostProcessSubsystem.hpp>
 #include <Rendering/RenderSelfCheck.hpp>
 #include <Core/Log.hpp>
+#include "DepthNormalPass.hpp"
+#include <PostProcess/PostFXShared.hpp>
+#include <PostProcess/TemporalAAEffect.hpp>
+#include <PostProcess/DofEffect.hpp>
+#include <Rendering/RenderSubsystem.hpp>
+#include <glm/gtc/matrix_inverse.hpp>
 
 #include <DiligentCore/Graphics/GraphicsEngine/interface/RenderDevice.h>
 #include <DiligentCore/Graphics/GraphicsEngine/interface/DeviceContext.h>
@@ -99,20 +105,12 @@ void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 }
 )";
 static const char* g_ToneMapPS = R"(
-Texture2D g_HDR : register(t0); Texture2D g_Bloom : register(t1); SamplerState g_HDR_sampler : register(s0);
+Texture2D g_HDR : register(t0); SamplerState g_HDR_sampler : register(s0);
 // Volumetric scattering: rgb = in-scattering, a = transmittance (Rendering::VolumetricSubsystem).
 Texture2D g_Fog : register(t2);
 // 1x1 exposure from the auto exposure pass (see g_AutoExposureCS). g_FogParams.z selects it;
 // when off the fallback 1x1 white texture makes the multiplier exactly 1.
 Texture2D<float> g_AutoExposure : register(t3);
-// Screen-space ambient occlusion (1 = unoccluded). g_FogParams.w is the strength; 0 = off.
-Texture2D<float> g_Ssao : register(t4);
-// Debug only: the depth-reconstructed world normals (view 6).
-Texture2D<float4> g_SsaoNormal : register(t5);
-// Screen-space reflection: rgb = radiance, a = confidence. g_SsrParams.x is the strength (0 = off).
-Texture2D<float4> g_Ssr : register(t6);
-// Screen-space diffuse GI: rgb = indirect radiance, g_SsgiParams.x = strength (0 = off).
-Texture2D<float4> g_Ssgi : register(t7);
 cbuffer PP : register(b0) { uint g_Mode; float g_Exp; float g_Gamma; float g_Vig; float g_Sat; float g_Contrast; float g_BloomI; float g_BloomT; float g_BloomR; float4 g_FogParams; float4 g_SsrParams; float4 g_SsgiParams; };
 float3 Reinhard(float3 c) { return c/(1.0+c); }
 float3 Uncharted2(float3 c) { float3 a=c*(c*0.15+0.025)+0.004; float3 b=c*(c*0.15+0.5)+1.0; return a/b; }
@@ -126,25 +124,6 @@ float4 main(PSIn i) : SV_TARGET {
     // stays a bias on top of the adaptation instead of fighting it.
     const float autoExposure = (g_FogParams.z > 0.5) ? g_AutoExposure.Load(int3(0, 0, 0)) : 1.0;
     float3 scene = g_HDR.Sample(g_HDR_sampler,i.UV).rgb * g_Exp * autoExposure;
-    // SSAO is applied as a post multiply: the forward pass has already mixed ambient into the
-    // shaded colour, so there is no separate ambient term left to darken.
-    const float ssaoValue = g_Ssao.SampleLevel(g_HDR_sampler, i.UV, 0).x;
-    if (g_FogParams.w > 0.0) scene *= lerp(1.0, ssaoValue, g_FogParams.w);
-    // SSR: radiance is added on top of the shaded colour weighted by its confidence. Added after
-    // the AO multiply so reflections are not darkened by the ambient occlusion.
-    const float4 ssrValue = g_Ssr.SampleLevel(g_HDR_sampler, i.UV, 0);
-    if (g_SsrParams.x > 0.0) scene += ssrValue.rgb * ssrValue.a * g_SsrParams.x;
-    // SSGI: screen-space diffuse indirect light, added after AO/SSR (so it is not darkened by AO).
-    const float4 ssgiValue = g_Ssgi.SampleLevel(g_HDR_sampler, i.UV, 0);
-    if (g_SsgiParams.x > 0.0) scene += ssgiValue.rgb * g_SsgiParams.x;
-    // Fog Debug View 'SSR' (mode 7): the raw reflected radiance (before confidence/strength).
-    if (g_FogParams.y > 6.5 && g_FogParams.y < 7.5) return float4(ssrValue.rgb, 1.0);
-    // Debug view 'SSGI' (mode 8): the raw indirect radiance.
-    if (g_FogParams.y > 7.5) return float4(ssgiValue.rgb, 1.0);
-    // Fog Debug View 'SSAO' (mode 5): the raw occlusion value, 1 = unoccluded.
-    if (g_FogParams.y > 4.5 && g_FogParams.y < 5.5) return float4(ssaoValue, ssaoValue, ssaoValue, 1.0);
-    // Fog Debug View 'Normals' (mode 6): the depth-reconstructed world normal, -1..1 -> 0..1.
-    if (g_FogParams.y > 5.5 && g_FogParams.y < 6.5) return float4(g_SsaoNormal.SampleLevel(g_HDR_sampler, i.UV, 0).rgb * 0.5 + 0.5, 1.0);
     if (g_FogParams.x > 0.5) {
         const float4 fog = g_Fog.Sample(g_HDR_sampler, i.UV);
         // Debug views (VolumetricConfig::debugMode): replace the image with the medium's own
@@ -157,7 +136,7 @@ float4 main(PSIn i) : SV_TARGET {
         }
         scene = scene * fog.a + fog.rgb;
     }
-    float3 c = scene + g_Bloom.Sample(g_HDR_sampler,i.UV).rgb*g_BloomI;
+    float3 c = scene;   // bloom is applied by the BloomEffect layer in the post-process stack
     if(g_Mode==1)c=Reinhard(c);else if(g_Mode==2)c=Uncharted2(c);else if(g_Mode==3)c=ACES(c);
     float lum=dot(c,float3(0.299,0.587,0.114)); c=lerp(float3(lum,lum,lum),c,g_Sat);
     c = (c - 0.5) * g_Contrast + 0.5;
@@ -167,59 +146,24 @@ float4 main(PSIn i) : SV_TARGET {
 }
 )";
 
-static const char* g_BrightPS = R"(
-Texture2D g_In : register(t0); SamplerState g_In_sampler : register(s0);
-cbuffer BP : register(b0) { float g_Thresh; float3 _pad; };
-struct PSIn { float4 Pos : SV_POSITION; float2 UV : TEXCOORD0; };
-float4 main(PSIn i) : SV_TARGET { float3 c=g_In.Sample(g_In_sampler,i.UV).rgb; float br=dot(c,float3(0.299,0.587,0.114)); return float4(c*saturate((br-g_Thresh)/max(0.001,1.0-g_Thresh)),1.0); }
-)";
-
-static const char* g_BlurPS = R"(
-Texture2D g_In : register(t0); SamplerState g_In_sampler : register(s0);
-cbuffer BP : register(b0) { float2 g_TS; float2 _p; };   // one-tap step in UV (direction * spacing)
-struct PSIn { float4 Pos : SV_POSITION; float2 UV : TEXCOORD0; };
-float4 main(PSIn i) : SV_TARGET {
-    // 9-tap Gaussian along one axis (sigma = 2 taps). Run once horizontally and once vertically
-    // per iteration; the caller ping-pongs bloomTex <-> blurTex.
-    static const float w[5] = { 0.2270270, 0.1945946, 0.1216216, 0.0540540, 0.0162162 };
-    float3 c = g_In.Sample(g_In_sampler, i.UV).rgb * w[0];
-    for (int k = 1; k < 5; ++k) {
-        c += g_In.Sample(g_In_sampler, i.UV + g_TS * (float)k).rgb * w[k];
-        c += g_In.Sample(g_In_sampler, i.UV - g_TS * (float)k).rgb * w[k];
-    }
-    return float4(c, 1.0);
-})";
-
 struct PostProcessSubsystem::Impl {
 	D::RefCntAutoPtr<D::IRenderDevice>  dev;
 	D::RefCntAutoPtr<D::IDeviceContext> ctx;
 	D::RefCntAutoPtr<D::ISwapChain>     sc;
 
-	D::RefCntAutoPtr<D::ITexture>       hdrTex, bloomTex, blurTex, resTex;
-	D::RefCntAutoPtr<D::ITextureView>   hdrRTV, hdrSRV, bloomRTV, bloomSRV, blurRTV, blurSRV, resRTV, resSRV;
+	D::RefCntAutoPtr<D::ITexture>       hdrTex, resTex;
+	D::RefCntAutoPtr<D::ITextureView>   hdrRTV, hdrSRV, resRTV, resSRV;
 
-	D::RefCntAutoPtr<D::IPipelineState> psoTM, psoBright, psoBlur;
-	D::RefCntAutoPtr<D::IShaderResourceBinding> srbTM, srbBright, srbBlur;
+	D::RefCntAutoPtr<D::IPipelineState> psoTM;
+	D::RefCntAutoPtr<D::IShaderResourceBinding> srbTM;
 	/// Kept for the startup binding check (EE_RENDER_SELF_CHECK): it enumerates the shaders'
 	/// resource lists and compares them with what the SRBs actually hold.
-	D::RefCntAutoPtr<D::IShader> shaderVS, shaderTM, shaderBright, shaderBlur;
+	D::RefCntAutoPtr<D::IShader> shaderVS, shaderTM;
 	bool selfChecked = false;
-	D::RefCntAutoPtr<D::IBuffer>        cbTM, cbBloom, cbBlur;
+	D::RefCntAutoPtr<D::IBuffer>        cbTM;
 	/// Volumetric scattering input for the composite (rgb = in-scattering, a = transmittance).
 	D::ITextureView* fogSRV = nullptr;
 	bool fogEnabled = false;
-	/// When set, the tone map reads this instead of the HDR target (the TAA resolve result).
-	D::ITextureView* sceneSourceSRV = nullptr;
-	/// SSAO result + strength (0 = off). Applied to the scene in the tone map.
-	D::ITextureView* ssaoSRV = nullptr;
-	D::ITextureView* ssaoNormalSRV = nullptr;
-	F32 ssaoStrength = 0.0f;
-	/// SSR radiance + confidence, applied additively in the tone map.
-	D::ITextureView* ssrSRV = nullptr;
-	F32 ssrStrength = 0.0f;
-	/// SSGI indirect radiance + strength; added to the scene in the tone map.
-	D::ITextureView* ssgiSRV = nullptr;
-	F32 ssgiStrength = 0.0f;
 	/// 1x1 white texture bound to the auto exposure variable until the pass itself is wired, so
 	/// the tone map's multiplier is exactly 1 and Diligent has a resource to bind.
 	// Auto exposure: two 1x1 R32F textures, ping-ponged. One holds the previous frame's adapted
@@ -242,7 +186,19 @@ struct PostProcessSubsystem::Impl {
 	UInt32 w=0, h=0; PostProcessConfig cfg; bool ok=false;
 	PostProcessStack stack;
 	UInt32 effectFrameIndex = 0;
+	// Frame context (the old PostFXChain's remainder): shared DiligentFX context inputs + normals.
+	EnderEngine::Rendering::RenderSubsystem* ctxRenderer = nullptr;
+	TemporalAAEffect* taa = nullptr;
+	DofEffect* dof = nullptr;
+	Uptr<DepthNormalPass> normals = std::make_unique<DepthNormalPass>();
+	UInt32 lastCtxW = 0, lastCtxH = 0;
+	void* lastNormalSRV = nullptr;
+	void* lastMotionSRV = nullptr;
 	void* effectDepthSRV = nullptr;
+	Mat4 effectView = Mat4(1.0f);
+	Mat4 effectProj = Mat4(1.0f);
+	Vec3 effectCameraPos = Vec3(0.0f);
+	Vec2 effectJitterNDC = Vec2(0.0f);
 
 	D::RefCntAutoPtr<D::IShader> mkShader(const char* s, D::SHADER_TYPE t, const char* n) {
 		D::ShaderCreateInfo ci; ci.Desc.ShaderType=t; ci.Desc.Name=n; ci.Desc.UseCombinedTextureSamplers=true;
@@ -268,8 +224,9 @@ struct PostProcessSubsystem::Impl {
 	void createAllPSOs() {
 		auto vs = mkShader(g_FS_VS, D::SHADER_TYPE_VERTEX, "FS_VS");
 	shaderVS = vs;
-		{	const char* psSrc = cfg.customShader.empty() ? g_ToneMapPS : cfg.customShader.c_str();
-		const char* psName = cfg.customShader.empty() ? "ToneMapPS" : "CustomPS";
+		{
+		const char* psSrc = g_ToneMapPS;
+		const char* psName = "ToneMapPS";
 		auto ps = mkShader(psSrc, D::SHADER_TYPE_PIXEL, psName);
 		shaderTM = ps;
 			// Every per-frame texture has to be listed MUTABLE: the layout's default is STATIC
@@ -279,13 +236,8 @@ struct PostProcessSubsystem::Impl {
 		// shader variant keeps the same list, so it is safe to declare all three.
 		D::ShaderResourceVariableDesc vv[] = {
 			{D::SHADER_TYPE_PIXEL,"g_HDR",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
-			{D::SHADER_TYPE_PIXEL,"g_Bloom",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 			{D::SHADER_TYPE_PIXEL,"g_Fog",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 	{D::SHADER_TYPE_PIXEL,"g_AutoExposure",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
-	{D::SHADER_TYPE_PIXEL,"g_Ssao",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
-	{D::SHADER_TYPE_PIXEL,"g_Ssr",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
-	{D::SHADER_TYPE_PIXEL,"g_Ssgi",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
-	{D::SHADER_TYPE_PIXEL,"g_SsaoNormal",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
 		};
 			D::SamplerDesc smp; smp.MinFilter=D::FILTER_TYPE_LINEAR; smp.MagFilter=D::FILTER_TYPE_LINEAR;
 			D::ImmutableSamplerDesc im[] = {{D::SHADER_TYPE_PIXEL,"g_HDR",smp}};
@@ -301,36 +253,7 @@ struct PostProcessSubsystem::Impl {
 			srbTM.Release();
 		psoTM->CreateShaderResourceBinding(&srbTM,true);
 		}
-		{	auto ps = mkShader(g_BrightPS, D::SHADER_TYPE_PIXEL, "BrightPS");
-			D::ShaderResourceVariableDesc vv[] = {{D::SHADER_TYPE_PIXEL,"g_In",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE}};
-			D::SamplerDesc smp; smp.MinFilter=D::FILTER_TYPE_LINEAR; smp.MagFilter=D::FILTER_TYPE_LINEAR;
-			D::ImmutableSamplerDesc im[] = {{D::SHADER_TYPE_PIXEL,"g_In",smp}};
-			psoBright.Release();
-		auto ci = basePSO("BrightPSO",vs,ps,EE_ARRAY_SIZE(vv),vv,im,EE_ARRAY_SIZE(im));
-	ci.GraphicsPipeline.RTVFormats[0]=D::TEX_FORMAT_RGBA16_FLOAT; // bloom intermediates are RGBA16F
-			dev->CreateGraphicsPipelineState(ci, &psoBright);
-			D::BufferDesc bd; bd.Name="bCB"; bd.Size=16; bd.BindFlags=D::BIND_UNIFORM_BUFFER; bd.Usage=D::USAGE_DYNAMIC; bd.CPUAccessFlags=D::CPU_ACCESS_WRITE;
-			cbBloom.Release();
-		dev->CreateBuffer(bd,nullptr,&cbBloom);
-			psoBright->GetStaticVariableByName(D::SHADER_TYPE_PIXEL,"BP")->Set(cbBloom);
-			srbBright.Release();
-		psoBright->CreateShaderResourceBinding(&srbBright,true);
-		}
-		{	auto ps = mkShader(g_BlurPS, D::SHADER_TYPE_PIXEL, "BlurPS");
-			D::ShaderResourceVariableDesc vv[] = {{D::SHADER_TYPE_PIXEL,"g_In",D::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE}};
-			D::SamplerDesc smp; smp.MinFilter=D::FILTER_TYPE_LINEAR; smp.MagFilter=D::FILTER_TYPE_LINEAR;
-			D::ImmutableSamplerDesc im[] = {{D::SHADER_TYPE_PIXEL,"g_In",smp}};
-			psoBlur.Release();
-		auto ci = basePSO("BlurPSO",vs,ps,EE_ARRAY_SIZE(vv),vv,im,EE_ARRAY_SIZE(im));
-	ci.GraphicsPipeline.RTVFormats[0]=D::TEX_FORMAT_RGBA16_FLOAT; // bloom intermediates are RGBA16F
-			dev->CreateGraphicsPipelineState(ci, &psoBlur);
-			D::BufferDesc bd; bd.Name="blCB"; bd.Size=16; bd.BindFlags=D::BIND_UNIFORM_BUFFER; bd.Usage=D::USAGE_DYNAMIC; bd.CPUAccessFlags=D::CPU_ACCESS_WRITE;
-			cbBlur.Release();
-		dev->CreateBuffer(bd,nullptr,&cbBlur);
-			psoBlur->GetStaticVariableByName(D::SHADER_TYPE_PIXEL,"BP")->Set(cbBlur);
-			srbBlur.Release();
-		psoBlur->CreateShaderResourceBinding(&srbBlur,true);
-		}
+		
 	}
 
 	void makeTex(D::RefCntAutoPtr<D::ITexture>& t, D::RefCntAutoPtr<D::ITextureView>& r, D::RefCntAutoPtr<D::ITextureView>& s, UInt8 sampleCount, D::TEXTURE_FORMAT fmt) {
@@ -350,49 +273,7 @@ struct PostProcessSubsystem::Impl {
 		// mapping. Bloom intermediates stay 8-bit.
 		makeTex(hdrTex,hdrRTV,hdrSRV, msaaSamples, D::TEX_FORMAT_RGBA16_FLOAT);
 		makeTex(resTex,resRTV,resSRV, 1, D::TEX_FORMAT_RGBA16_FLOAT);
-		makeTex(bloomTex,bloomRTV,bloomSRV, 1, D::TEX_FORMAT_RGBA16_FLOAT);
-		makeTex(blurTex,blurRTV,blurSRV, 1, D::TEX_FORMAT_RGBA16_FLOAT);
-		if(srbTM){auto*pv=srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL,"g_HDR");if(pv)pv->Set(resSRV,D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);pv=srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL,"g_Bloom");if(pv)pv->Set(bloomSRV,D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);}
-		if(srbBright){auto*pv=srbBright->GetVariableByName(D::SHADER_TYPE_PIXEL,"g_In");if(pv)pv->Set(resSRV,D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);}
-		if(srbBlur){auto*pv=srbBlur->GetVariableByName(D::SHADER_TYPE_PIXEL,"g_In");if(pv)pv->Set(bloomSRV,D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);}
-	}
-
-	void exeBloom() {
-		if(!cfg.bloom.enabled) {
-			auto* rtv = bloomRTV.RawPtr();
-			float cc[]={0,0,0,1}; ctx->SetRenderTargets(1,&rtv,nullptr,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-			ctx->ClearRenderTarget(rtv,cc,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION); return;
-		}
-		{ float t=cfg.bloom.threshold; void*m=nullptr; ctx->MapBuffer(cbBloom,D::MAP_WRITE,D::MAP_FLAG_DISCARD,m);
-		  if(m){float b[4]={t,0,0,0}; memcpy(m,b,16); ctx->UnmapBuffer(cbBloom,D::MAP_WRITE);} }
-		D::DrawAttribs da; da.NumVertices=3; da.Flags=D::DRAW_FLAG_VERIFY_ALL;
-		auto* brP=bloomRTV.RawPtr();
-		ctx->SetRenderTargets(1,&brP,nullptr,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-		ctx->SetPipelineState(psoBright); ctx->CommitShaderResources(srbBright,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-		ctx->Draw(da);
-
-		// Real bloom: separable 9-tap Gaussian, H then V per iteration, ping-ponging
-		// bloomTex <-> blurTex. cfg.bloom.radius is the tap spacing in screen pixels; two
-		// iterations widen the glow further.
-		auto setBlurInput = [&](D::ITextureView* srv) {
-			if (auto* v = srbBlur->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_In")) v->Set(srv, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
-		};
-		const int iterations = 2;
-		for (int it = 0; it < iterations; ++it) {
-			setBlurInput(bloomSRV);
-			{ float ts[2]={cfg.bloom.radius/(float)w, 0.0f}; void*m=nullptr; ctx->MapBuffer(cbBlur,D::MAP_WRITE,D::MAP_FLAG_DISCARD,m); if(m){memcpy(m,ts,8); ctx->UnmapBuffer(cbBlur,D::MAP_WRITE);} }
-			auto* rtvH=blurRTV.RawPtr();
-			ctx->SetRenderTargets(1,&rtvH,nullptr,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-			ctx->SetPipelineState(psoBlur); ctx->CommitShaderResources(srbBlur,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-			ctx->Draw(da);
-			setBlurInput(blurSRV);
-			{ float ts[2]={0.0f, cfg.bloom.radius/(float)h}; void*m=nullptr; ctx->MapBuffer(cbBlur,D::MAP_WRITE,D::MAP_FLAG_DISCARD,m); if(m){memcpy(m,ts,8); ctx->UnmapBuffer(cbBlur,D::MAP_WRITE);} }
-			auto* rtvV=bloomRTV.RawPtr();
-			ctx->SetRenderTargets(1,&rtvV,nullptr,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-			ctx->CommitShaderResources(srbBlur,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-			ctx->Draw(da);
-		}
-		setBlurInput(bloomSRV);
+		if(srbTM){auto*pv=srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL,"g_HDR");if(pv)pv->Set(resSRV,D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);}
 	}
 };
 
@@ -403,15 +284,6 @@ void PostProcessSubsystem::setSwapChain(void* s) { m_impl->sc=static_cast<D::ISw
 void PostProcessSubsystem::setContext(void* c) { m_impl->ctx=static_cast<D::IDeviceContext*>(c); }
 void PostProcessSubsystem::setConfig(const PostProcessConfig& c) { m_impl->cfg=c; }
 const PostProcessConfig& PostProcessSubsystem::config() const { return m_impl->cfg; }
-void PostProcessSubsystem::setCustomShader(const String& s) { m_impl->cfg.customShader = s; }
-void PostProcessSubsystem::rebuildPSO() {
-	if(!m_impl->ok) return;
-	m_impl->psoTM.Release(); m_impl->srbTM.Release(); m_impl->cbTM.Release();
-	m_impl->psoBright.Release(); m_impl->srbBright.Release(); m_impl->cbBloom.Release();
-	m_impl->psoBlur.Release(); m_impl->srbBlur.Release(); m_impl->cbBlur.Release();
-	m_impl->createAllPSOs();
-	m_impl->createTextures();
-}
 void* PostProcessSubsystem::getHDRSRV() const { return m_impl->hdrSRV.RawPtr(); }
 
 void* PostProcessSubsystem::getSceneSRV() const {
@@ -430,7 +302,65 @@ void PostProcessSubsystem::resize(UInt32 ww, UInt32 wh) {
 }
 
 void PostProcessSubsystem::execute() {
+	auto& p = *m_impl; if (!p.ok || !p.hdrRTV) return;
+	// Resolve MSAA HDR to single-sample before the stack runs.
+	if (p.cfg.sampleCount > 1 && p.hdrTex && p.resTex) {
+		D::ResolveTextureSubresourceAttribs ra;
+		p.ctx->ResolveTextureSubresource(p.hdrTex.RawPtr(), p.resTex.RawPtr(), ra);
+	}
+	// ---- frame context (the old PostFXChain's remainder): prepare the shared DiligentFX
+	// context and the world normals once per frame; the layers read them from PostEffectFrame.
+	void* depth = p.effectDepthSRV;
+	const UInt32 frameIndex = p.effectFrameIndex++;
+	if (p.w != p.lastCtxW || p.h != p.lastCtxH) {
+		p.lastCtxW = p.w; p.lastCtxH = p.h;
+		if (p.taa) p.taa->resetHistory();
+		if (p.dof) p.dof->resetHistory();
+	}
+	if (p.taa) p.taa->prepare(p.w, p.h);
+	PostFXShared* fx = p.taa ? p.taa->postFX() : nullptr;
+	if (p.dof) p.dof->pollAutoFocus(p.effectProj);
+	p.lastNormalSRV = nullptr;
+	p.lastMotionSRV = nullptr;
+	if (fx && depth) {
+		PostFXShared::FrameData fd{};
+		fd.depthSRV = depth;
+		fd.motionSRV = p.taa ? p.taa->motionVectorSRV() : nullptr;
+		p.lastMotionSRV = fd.motionSRV;
+		fd.view = p.effectView; fd.proj = p.effectProj; fd.cameraPos = p.effectCameraPos;
+		fd.jitterNDC = p.effectJitterNDC;
+		fd.width = p.w; fd.height = p.h; fd.frameIndex = frameIndex;
+		fd.focalLengthMm = p.dof ? p.dof->focalLength() : 50.0f;
+		fd.fStop = p.dof ? p.dof->fStop() : 2.8f;
+		fd.focusDistance = p.dof ? p.dof->effectiveFocusDistance() : 8.0f;
+		fx->beginFrame(fd);
+	}
+	if (p.ctxRenderer && depth) {
+		auto* dev = static_cast<D::IRenderDevice*>(p.ctxRenderer->getDevice());
+		auto* ctx = static_cast<D::IDeviceContext*>(p.ctxRenderer->getContext());
+		if (dev && ctx && p.normals->ensure(dev, p.w, p.h)) {
+			p.normals->render(ctx, depth, glm::inverse(p.effectProj * p.effectView), p.effectCameraPos, p.w, p.h);
+			p.lastNormalSRV = p.normals->srv();
+		}
+	}
+	// Raw scene colour handed to the first layer: the resolved target when MSAA is on.
+	D::ITextureView* sceneSRV = (p.cfg.sampleCount > 1) ? p.resSRV.RawPtr() : p.hdrSRV.RawPtr();
+	PostEffectFrame ef{};
+	ef.width = p.w; ef.height = p.h;
+	ef.frameIndex = frameIndex;
+	ef.deltaTime = p.cfg.autoExposure.deltaTime;
+	ef.depthSRV = depth;
+	ef.normalSRV = p.lastNormalSRV;
+	ef.motionSRV = p.lastMotionSRV;
+	ef.view = p.effectView;
+	ef.proj = p.effectProj;
+	ef.cameraPos = p.effectCameraPos;
+	ef.jitterNDC = p.effectJitterNDC;
+	p.stack.run(ef, sceneSRV);
+}
+void PostProcessSubsystem::toneMapPass(const PostEffectFrame& frame, void* inputSRV) {
 	auto&p=*m_impl; if(!p.ok||!p.hdrRTV) return;
+	(void)frame;
 	bool autoExpoOn = false;
 	auto* rtvP = p.sc->GetCurrentBackBufferRTV();
 		// ---- auto exposure ------------------------------------------------------
@@ -505,7 +435,7 @@ void PostProcessSubsystem::execute() {
 			p.ctx->MapBuffer(p.expoCb, D::MAP_WRITE, D::MAP_FLAG_DISCARD, mapped);
 			if (mapped) { memcpy(mapped, &cb, sizeof(cb)); p.ctx->UnmapBuffer(p.expoCb, D::MAP_WRITE); }
 			if (auto* v = p.expoSrb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_HDR"))
-				v->Set(static_cast<D::ITextureView*>(getSceneSRV()), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
+				v->Set(static_cast<D::ITextureView*>(inputSRV), D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 			if (auto* v = p.expoSrb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_PrevExposure"))
 				v->Set(p.expoSRV[prev], D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 			if (auto* v = p.expoSrb->GetVariableByName(D::SHADER_TYPE_COMPUTE, "g_OutExposure"))
@@ -557,22 +487,6 @@ void PostProcessSubsystem::execute() {
 		p.dev->CreateTexture(wd, &data, &p.whiteTex);
 		if (p.whiteTex) p.whiteSRV = p.whiteTex->GetDefaultView(D::TEXTURE_VIEW_SHADER_RESOURCE);
 	}
-	if (auto* pv = p.srbTM ? p.srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_Ssao") : nullptr) {
-		if (p.ssaoSRV && p.ssaoStrength > 0.0f) pv->Set(p.ssaoSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
-		else if (p.whiteSRV) pv->Set(p.whiteSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
-	}
-	if (auto* pv = p.srbTM ? p.srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_SsaoNormal") : nullptr) {
-		if (p.ssaoNormalSRV) pv->Set(p.ssaoNormalSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
-		else if (p.whiteSRV) pv->Set(p.whiteSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
-	}
-	if (auto* pv = p.srbTM ? p.srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_Ssr") : nullptr) {
-		if (p.ssrSRV && p.ssrStrength > 0.0f) pv->Set(p.ssrSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
-		else if (p.whiteSRV) pv->Set(p.whiteSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
-	}
-	if (auto* pv = p.srbTM ? p.srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_Ssgi") : nullptr) {
-		if (p.ssgiSRV && p.ssgiStrength > 0.0f) pv->Set(p.ssgiSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
-		else if (p.whiteSRV) pv->Set(p.whiteSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
-	}
 	if (!autoExpoOn) {
 		// Fallback only: the pass already bound this frame's 1x1 exposure above. Binding the
 		// white texture unconditionally here overwrote it every frame, which is why the bias
@@ -598,20 +512,9 @@ void PostProcessSubsystem::execute() {
 	D::DrawAttribs da; da.NumVertices=3; da.Flags=D::DRAW_FLAG_VERIFY_ALL; p.ctx->Draw(da);
 		return;
 	}
-	// Resolve MSAA HDR to single-sample before post-process
-	if (p.cfg.sampleCount > 1 && p.hdrTex && p.resTex) {
-		D::ResolveTextureSubresourceAttribs ra;
-		p.ctx->ResolveTextureSubresource(p.hdrTex.RawPtr(), p.resTex.RawPtr(), ra);
-	}
-	// The tone map reads the TAA result when TAA ran this frame, otherwise the scene target
-	// itself (resolved when MSAA is on, direct otherwise). Bloom is built from the same source,
-	// so it stays consistent with the image being tonemapped.
-	D::ITextureView* sceneSRV = p.sceneSourceSRV;
-	if (!sceneSRV) sceneSRV = (p.cfg.sampleCount > 1) ? p.resSRV.RawPtr() : p.hdrSRV.RawPtr();
+	D::ITextureView* sceneSRV = static_cast<D::ITextureView*>(inputSRV);
 	if (p.srbTM) {
 		auto* pv = p.srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_HDR");
-		if (pv) pv->Set(sceneSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
-		pv = p.srbBright->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_In");
 		if (pv) pv->Set(sceneSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
 	}
 
@@ -628,35 +531,25 @@ void PostProcessSubsystem::execute() {
 		Rendering::checkResourceAvailable("post-process", "HDR colour SRV", p.hdrSRV.RawPtr());
 	}
 
-	p.exeBloom();
 
-	// ---- post-process layer stack (IPostEffect): runs on the HDR colour just before the tone map.
-	// Bloom was built from the original scene above; the stack output becomes the tone map input.
-	// Effects only see the colour handed to them plus PostEffectFrame, so their order is free.
-	if (p.stack.count() > 0) {
-		PostEffectFrame ef{};
-		ef.width = p.w; ef.height = p.h;
-		ef.frameIndex = p.effectFrameIndex++;
-		ef.deltaTime = p.cfg.autoExposure.deltaTime;
-		ef.depthSRV = p.effectDepthSRV;
-		void* stacked = p.stack.run(ef, sceneSRV);
-		if (stacked) {
-			sceneSRV = static_cast<D::ITextureView*>(stacked);
-			if (p.srbTM) {
-				if (auto* pv = p.srbTM->GetVariableByName(D::SHADER_TYPE_PIXEL, "g_HDR"))
-					pv->Set(sceneSRV, D::SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
-			}
-		}
-	}
-	{ void*m=nullptr; p.ctx->MapBuffer(p.cbTM,D::MAP_WRITE,D::MAP_FLAG_DISCARD,m);
-		if(m){float b[24]={(float)(UInt32)p.cfg.toneMap.mode,p.cfg.toneMap.exposure,p.cfg.toneMap.gamma,p.cfg.toneMap.vignette,p.cfg.toneMap.saturation,p.cfg.toneMap.contrast,p.cfg.bloom.intensity,p.cfg.bloom.threshold,p.cfg.bloom.radius,0,0,0,(p.fogEnabled?1.0f:0.0f),(float)p.fogDebugMode,(autoExpoOn?1.0f:0.0f),p.ssaoStrength,p.ssrStrength,0,0,0,p.ssgiStrength,0,0,0}; memcpy(m,b,96); p.ctx->UnmapBuffer(p.cbTM,D::MAP_WRITE);} }
+{ void*m=nullptr; p.ctx->MapBuffer(p.cbTM,D::MAP_WRITE,D::MAP_FLAG_DISCARD,m);
+		if(m){float b[24]={(float)(UInt32)p.cfg.toneMap.mode,p.cfg.toneMap.exposure,p.cfg.toneMap.gamma,p.cfg.toneMap.vignette,p.cfg.toneMap.saturation,p.cfg.toneMap.contrast,p.cfg.bloom.intensity,p.cfg.bloom.threshold,p.cfg.bloom.radius,0,0,0,(p.fogEnabled?1.0f:0.0f),(float)p.fogDebugMode,(autoExpoOn?1.0f:0.0f),0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f}; memcpy(m,b,96); p.ctx->UnmapBuffer(p.cbTM,D::MAP_WRITE);} }
 	p.ctx->SetRenderTargets(1,&rtvP,nullptr,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 	p.ctx->SetPipelineState(p.psoTM); p.ctx->CommitShaderResources(p.srbTM,D::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 	D::DrawAttribs da; da.NumVertices=3; da.Flags=D::DRAW_FLAG_VERIFY_ALL; p.ctx->Draw(da);
 }
 
 PostProcessStack& PostProcessSubsystem::stack() { return m_impl->stack; }
-void PostProcessSubsystem::setEffectSceneDepth(void* depthSRV) { m_impl->effectDepthSRV = depthSRV; }
+void PostProcessSubsystem::setEffectFrameInputs(void* depthSRV, const Mat4& view, const Mat4& proj, const Vec3& cameraPos, const Vec2& jitterNDC) {
+	auto& p = *m_impl;
+	p.effectDepthSRV = depthSRV;
+	p.effectView = view; p.effectProj = proj; p.effectCameraPos = cameraPos; p.effectJitterNDC = jitterNDC;
+}
+
+void PostProcessSubsystem::setFrameContext(EnderEngine::Rendering::RenderSubsystem* renderer, TemporalAAEffect* taa, DofEffect* dof) {
+	auto& p = *m_impl;
+	p.ctxRenderer = renderer; p.taa = taa; p.dof = dof;
+}
 
 void PostProcessSubsystem::setDeltaTime(F32 dt) {
 	// The exposure adaptation runs on the GPU, so the frame time has to be handed in as data.
@@ -665,30 +558,6 @@ void PostProcessSubsystem::setDeltaTime(F32 dt) {
 
 void PostProcessSubsystem::resetAutoExposure() { m_impl->expoHasHistory = false; }
 void PostProcessSubsystem::setDebugView(PostDebugView view) { m_impl->fogDebugMode = (UInt32)view; }
-
-void PostProcessSubsystem::setSsaoNormalSRV(void* srv) { m_impl->ssaoNormalSRV = static_cast<D::ITextureView*>(srv); }
-
-void PostProcessSubsystem::setSsaoInput(void* aoSRV, F32 strength) {
-	auto& p = *m_impl;
-	p.ssaoSRV = static_cast<D::ITextureView*>(aoSRV);
-	p.ssaoStrength = (aoSRV && strength > 0.0f) ? std::clamp(strength, 0.0f, 1.0f) : 0.0f;
-}
-
-void PostProcessSubsystem::setSsrInput(void* ssrSRV, F32 strength) {
-	auto& p = *m_impl;
-	p.ssrSRV = static_cast<D::ITextureView*>(ssrSRV);
-	p.ssrStrength = (ssrSRV && strength > 0.0f) ? std::clamp(strength, 0.0f, 1.0f) : 0.0f;
-}
-
-void PostProcessSubsystem::setSsgiInput(void* ssgiSRV, F32 strength) {
-	auto& p = *m_impl;
-	p.ssgiSRV = static_cast<D::ITextureView*>(ssgiSRV);
-	p.ssgiStrength = (ssgiSRV && strength > 0.0f) ? std::min(strength, 3.0f) : 0.0f;
-}
-
-void PostProcessSubsystem::setSceneSourceSRV(void* srv) {
-	m_impl->sceneSourceSRV = static_cast<D::ITextureView*>(srv);
-}
 
 void PostProcessSubsystem::setFogInput(void* scatteringSRV, bool enabled, UInt32 debugMode) {
 	m_impl->fogSRV = enabled ? static_cast<D::ITextureView*>(scatteringSRV) : nullptr;

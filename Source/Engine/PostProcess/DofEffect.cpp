@@ -1,4 +1,4 @@
-#include <PostProcess/DofSubsystem.hpp>
+#include <PostProcess/DofEffect.hpp>
 #include <PostProcess/PostFXShared.hpp>
 #include <Rendering/RenderSubsystem.hpp>
 #include <Core/Log.hpp>
@@ -47,7 +47,7 @@ void main()
 EE_NAMESPACE_POSTPROCESS_BEGIN
 using namespace EnderEngine::Rendering;
 
-struct DofSubsystem::Impl {
+struct DofEffect::Impl {
 	RenderSubsystem* renderer = nullptr;
 	PostFXShared* shared = nullptr;
 	bool enabled = false;
@@ -78,38 +78,38 @@ struct DofSubsystem::Impl {
 	}
 };
 
-DofSubsystem::DofSubsystem() : Subsystem("Dof"), m_impl(std::make_unique<Impl>()) {}
-DofSubsystem::~DofSubsystem() = default;
+DofEffect::DofEffect() : m_impl(std::make_unique<Impl>()) {}
+DofEffect::~DofEffect() = default;
 
-void DofSubsystem::attachToRenderer(RenderSubsystem* r) { m_impl->renderer = r; }
-void DofSubsystem::setPostFX(PostFXShared* s) { m_impl->shared = s; }
+void DofEffect::attachToRenderer(RenderSubsystem* r) { m_impl->renderer = r; }
+void DofEffect::setPostFX(PostFXShared* s) { m_impl->shared = s; }
 
-void DofSubsystem::setEnabled(bool e) { m_impl->enabled = e; }
-bool DofSubsystem::enabled() const { return m_impl->enabled; }
-void DofSubsystem::setFocusDistance(F32 d) { m_impl->focusDistance = std::max(d, 0.05f); }
-F32 DofSubsystem::focusDistance() const { return m_impl->focusDistance; }
-void DofSubsystem::setFStop(F32 f) { m_impl->fStop = std::clamp(f, 0.7f, 64.0f); }
-F32 DofSubsystem::fStop() const { return m_impl->fStop; }
-void DofSubsystem::setFocalLength(F32 mm) { m_impl->focalLengthMm = std::clamp(mm, 5.0f, 500.0f); }
-F32 DofSubsystem::focalLength() const { return m_impl->focalLengthMm; }
-void DofSubsystem::setMaxCircleOfConfusion(F32 coc) { m_impl->maxCoc = std::max(coc, 0.0f); }
-F32 DofSubsystem::maxCircleOfConfusion() const { return m_impl->maxCoc; }
-void DofSubsystem::resetHistory() {}
-F32 DofSubsystem::lastRenderMs() const { return m_impl->lastMs; }
+void DofEffect::setEnabled(bool e) { m_impl->enabled = e; }
+bool DofEffect::enabled() const { return m_impl->enabled; }
+void DofEffect::setFocusDistance(F32 d) { m_impl->focusDistance = std::max(d, 0.05f); }
+F32 DofEffect::focusDistance() const { return m_impl->focusDistance; }
+void DofEffect::setFStop(F32 f) { m_impl->fStop = std::clamp(f, 0.7f, 64.0f); }
+F32 DofEffect::fStop() const { return m_impl->fStop; }
+void DofEffect::setFocalLength(F32 mm) { m_impl->focalLengthMm = std::clamp(mm, 5.0f, 500.0f); }
+F32 DofEffect::focalLength() const { return m_impl->focalLengthMm; }
+void DofEffect::setMaxCircleOfConfusion(F32 coc) { m_impl->maxCoc = std::max(coc, 0.0f); }
+F32 DofEffect::maxCircleOfConfusion() const { return m_impl->maxCoc; }
+void DofEffect::resetHistory() {}
+F32 DofEffect::lastRenderMs() const { return m_impl->lastMs; }
 
-void DofSubsystem::setAutoFocus(bool enable) {
+void DofEffect::setAutoFocus(bool enable) {
 	auto& p = *m_impl;
 	p.autoFocus = enable;
 	if (enable) p.autoFocusDist = 0.0f; // start from the next measurement
 }
-bool DofSubsystem::autoFocus() const { return m_impl->autoFocus; }
+bool DofEffect::autoFocus() const { return m_impl->autoFocus; }
 
-F32 DofSubsystem::effectiveFocusDistance() const {
+F32 DofEffect::effectiveFocusDistance() const {
 	const auto& p = *m_impl;
 	return (p.autoFocus && p.autoFocusDist > 0.0f) ? p.autoFocusDist : p.focusDistance;
 }
 
-void DofSubsystem::pollAutoFocus(const Mat4& proj) {
+void DofEffect::pollAutoFocus(const Mat4& proj) {
 	auto& p = *m_impl;
 	if (!p.autoFocus || !p.ready || !p.focusStaging) return;
 	auto* ctx = p.ctx();
@@ -128,7 +128,7 @@ void DofSubsystem::pollAutoFocus(const Mat4& proj) {
 	p.autoFocusDist = p.autoFocusDist <= 0.0f ? linear : p.autoFocusDist + (linear - p.autoFocusDist) * 0.15f;
 }
 
-Result<void, CoreError> DofSubsystem::onInitialize() {
+Result<void, CoreError> DofEffect::initialize() {
 	auto& p = *m_impl;
 	auto* dev = p.device();
 	if (!dev || !p.renderer) { EError("DOF: no renderer attached"); return CoreError::OperationFailed; }
@@ -172,7 +172,7 @@ Result<void, CoreError> DofSubsystem::onInitialize() {
 	return {};
 }
 
-void DofSubsystem::onShutdown() {
+void DofEffect::shutdown() {
 	auto& p = *m_impl;
 	if (auto* context = p.ctx()) context->WaitForIdle();
 	p.dof.reset();
@@ -181,7 +181,7 @@ void DofSubsystem::onShutdown() {
 	p.ready = false;
 }
 
-void* DofSubsystem::render(const DofInput& in) {
+void* DofEffect::render(const DofInput& in) {
 	auto& p = *m_impl;
 	if (!p.enabled || !p.ready || !p.shared || !p.shared->raw()) return nullptr;
 	if (!in.colorSRV || !in.depthSRV) return nullptr;
@@ -220,4 +220,15 @@ void* DofSubsystem::render(const DofInput& in) {
 	return p.dof->GetDepthOfFieldTextureSRV();
 }
 
+void* DofEffect::process(const PostEffectFrame& frame, void* inputSRV) {
+	auto& p = *m_impl;
+	if (!p.enabled || !p.ready || !inputSRV || !frame.depthSRV) return inputSRV;
+	DofInput di{};
+	di.colorSRV = inputSRV;
+	di.depthSRV = frame.depthSRV;
+	di.width = frame.width;
+	di.height = frame.height;
+	void* out = render(di);
+	return out ? out : inputSRV;
+}
 EE_NAMESPACE_POSTPROCESS_END
